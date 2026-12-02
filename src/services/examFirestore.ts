@@ -213,46 +213,98 @@ export async function checkIsAdminUser(user: User | null): Promise<boolean> {
   return status.role === 'developer' || status.role === 'school_admin';
 }
 
+let activeSeedPromise: Promise<void> | null = null;
+
 // Seed initial SMP students & 3 exams (with PG + Essay) when Firestore is brand new
 export async function ensureSeedDataIfEmpty(): Promise<void> {
+  if (activeSeedPromise) return activeSeedPromise;
+  activeSeedPromise = runSeedIfEmpty().finally(() => {
+    activeSeedPromise = null;
+  });
+  return activeSeedPromise;
+}
+
+async function runSeedIfEmpty(): Promise<void> {
+  let examsEmpty = false;
+  let studentsEmpty = false;
+  let sessionsEmpty = false;
+
   try {
-    const examsSnap = await getDocs(collection(db, 'exams'));
-    if (!examsSnap.empty) return;
+    const [examsSnap, stuSnap, sesSnap] = await Promise.all([
+      getDocs(collection(db, 'exams')),
+      getDocs(collection(db, 'students')),
+      getDocs(collection(db, 'examSessions')),
+    ]);
+    examsEmpty = examsSnap.empty;
+    studentsEmpty = stuSnap.empty;
+    sessionsEmpty = sesSnap.empty;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'exams');
   }
 
-  const seedStudents: Array<Omit<Student, 'id' | 'kodeUnik'> & { kodeUnik: string }> = [
-    { nisn: '0094812001', nama: 'Ahmad Fauzan Pratama', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A01', pin: 'SMP9A01' },
-    { nisn: '0094812002', nama: 'Siti Rahmawati', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'P', kodeUnik: 'SMP9A02', pin: 'SMP9A02' },
-    { nisn: '0094812003', nama: 'Budi Santoso', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A03', pin: 'SMP9A03' },
-    { nisn: '0094812004', nama: 'Dewi Lestari', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B01', pin: 'SMP9B01' },
-    { nisn: '0094812005', nama: 'Rizky Ramadhan', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'L', kodeUnik: 'SMP9B02', pin: 'SMP9B02' },
-    { nisn: '0094812006', nama: 'Nadia Putri Aulia', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B03', pin: 'SMP9B03' },
-    { nisn: '0103724011', nama: 'Fajar Nugroho', kelas: 'VIII A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP8A01', pin: 'SMP8A01' },
-    { nisn: '0115918022', nama: 'Intan Permata Sari', kelas: 'VII A', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP7A01', pin: 'SMP7A01' },
-  ];
+  if (!examsEmpty) return;
 
-  const batch = writeBatch(db);
-  for (let i = 0; i < seedStudents.length; i++) {
-    const s = seedStudents[i];
-    const id = `stu-0${i + 1}`;
-    const lookupHash = await sha256Hex(s.kodeUnik.toUpperCase());
-    batch.set(doc(db, 'students', id), {
-      id,
-      ...s,
-      lookupHash,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'studentLookup', lookupHash), {
-      studentId: id,
-      nisn: s.nisn,
-      nama: s.nama,
-      kelas: s.kelas,
-      ruang: s.ruang,
-      jenisKelamin: s.jenisKelamin,
-    });
+  if (studentsEmpty || sessionsEmpty) {
+    const metaBatch = writeBatch(db);
+
+    if (studentsEmpty) {
+      const seedStudents: Array<Omit<Student, 'id' | 'kodeUnik'> & { kodeUnik: string }> = [
+        { nisn: '0094812001', nama: 'Ahmad Fauzan Pratama', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A01', pin: 'SMP9A01' },
+        { nisn: '0094812002', nama: 'Siti Rahmawati', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'P', kodeUnik: 'SMP9A02', pin: 'SMP9A02' },
+        { nisn: '0094812003', nama: 'Budi Santoso', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A03', pin: 'SMP9A03' },
+        { nisn: '0094812004', nama: 'Dewi Lestari', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B01', pin: 'SMP9B01' },
+        { nisn: '0094812005', nama: 'Rizky Ramadhan', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'L', kodeUnik: 'SMP9B02', pin: 'SMP9B02' },
+        { nisn: '0094812006', nama: 'Nadia Putri Aulia', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B03', pin: 'SMP9B03' },
+        { nisn: '0103724011', nama: 'Fajar Nugroho', kelas: 'VIII A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP8A01', pin: 'SMP8A01' },
+        { nisn: '0115918022', nama: 'Intan Permata Sari', kelas: 'VII A', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP7A01', pin: 'SMP7A01' },
+      ];
+
+      for (let i = 0; i < seedStudents.length; i++) {
+        const s = seedStudents[i];
+        const id = `stu-0${i + 1}`;
+        const lookupHash = await sha256Hex(s.kodeUnik.toUpperCase());
+        metaBatch.set(doc(db, 'students', id), {
+          id,
+          ...s,
+          lookupHash,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        metaBatch.set(doc(db, 'studentLookup', lookupHash), {
+          studentId: id,
+          nisn: s.nisn,
+          nama: s.nama,
+          kelas: s.kelas,
+          ruang: s.ruang,
+          jenisKelamin: s.jenisKelamin,
+        });
+      }
+    }
+
+    if (sessionsEmpty) {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
+        const sid = `sesi-${idx + 1}`;
+        metaBatch.set(doc(db, 'examSessions', sid), {
+          id: sid,
+          name: preset.name,
+          date: todayStr,
+          startTime: preset.startTime,
+          endTime: preset.endTime,
+          room: preset.room,
+          notes: preset.notes,
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    try {
+      await metaBatch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'seed-meta');
+    }
   }
 
   const seedExams: Array<{
@@ -323,9 +375,10 @@ export async function ensureSeedDataIfEmpty(): Promise<void> {
   ];
 
   for (const ex of seedExams) {
+    const examBatch = writeBatch(db);
     const tokenHash = await sha256Hex(`${ex.id}:${ex.token.toUpperCase()}`);
     const defaultDate = new Date().toISOString().slice(0, 10);
-    batch.set(doc(db, 'exams', ex.id), {
+    examBatch.set(doc(db, 'exams', ex.id), {
       id: ex.id,
       title: ex.title,
       subject: ex.subject,
@@ -346,13 +399,13 @@ export async function ensureSeedDataIfEmpty(): Promise<void> {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'exams', ex.id, 'secrets', 'config'), {
+    examBatch.set(doc(db, 'exams', ex.id, 'secrets', 'config'), {
       token: ex.token,
       updatedAt: serverTimestamp(),
     });
     const keysMap: Record<string, { type: QuestionType; correctIndex: number; essayRubric: string; points: number }> = {};
     ex.questions.forEach((q, idx) => {
-      batch.set(doc(db, 'exams', ex.id, 'questions', q.id), {
+      examBatch.set(doc(db, 'exams', ex.id, 'questions', q.id), {
         id: q.id,
         type: q.type,
         prompt: q.prompt,
@@ -367,34 +420,16 @@ export async function ensureSeedDataIfEmpty(): Promise<void> {
         points: q.points,
       };
     });
-    batch.set(doc(db, 'exams', ex.id, 'grading', 'keys'), {
+    examBatch.set(doc(db, 'exams', ex.id, 'grading', 'keys'), {
       answers: keysMap,
       updatedAt: serverTimestamp(),
     });
-  }
 
-  // Seed default exam sessions (Sesi 1 & Sesi 2)
-  const todayStr = new Date().toISOString().slice(0, 10);
-  SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
-    const sid = `sesi-${idx + 1}`;
-    batch.set(doc(db, 'examSessions', sid), {
-      id: sid,
-      name: preset.name,
-      date: todayStr,
-      startTime: preset.startTime,
-      endTime: preset.endTime,
-      room: preset.room,
-      notes: preset.notes,
-      active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  });
-
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'seed');
+    try {
+      await examBatch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `seed/${ex.id}`);
+    }
   }
 }
 
@@ -1582,71 +1617,81 @@ export async function adminCreateKurikulumMerdekaBatch(params: {
   );
   if (selectedSubjects.length === 0) return { created: 0, skipped: 0 };
 
-  const batch = writeBatch(db);
+  let batch = writeBatch(db);
+  let batchExamCount = 0;
   let created = 0;
   let skipped = 0;
   const prefix = params.titlePrefix.trim() || 'Ujian Sekolah';
   const targetSession = (params.sessionName || '').trim().toLowerCase();
 
-  for (const subj of selectedSubjects) {
-    if (params.skipExisting !== false) {
-      const exists = params.existingExams.some((ex) => {
-        const sameSubj =
-          ex.subject.trim().toLowerCase() === subj.name.toLowerCase() ||
-          ex.subjectCode === subj.code;
-        const sameGrade = ex.gradeLevel === params.gradeLevel;
-        const sameSession =
-          !targetSession ||
-          (ex.sessionName || '').trim().toLowerCase() === targetSession;
-        return sameSubj && sameGrade && sameSession;
+  try {
+    for (const subj of selectedSubjects) {
+      if (params.skipExisting !== false) {
+        const exists = params.existingExams.some((ex) => {
+          const sameSubj =
+            ex.subject.trim().toLowerCase() === subj.name.toLowerCase() ||
+            ex.subjectCode === subj.code;
+          const sameGrade = ex.gradeLevel === params.gradeLevel;
+          const sameSession =
+            !targetSession ||
+            (ex.sessionName || '').trim().toLowerCase() === targetSession;
+          return sameSubj && sameGrade && sameSession;
+        });
+        if (exists) {
+          skipped++;
+          continue;
+        }
+      }
+
+      const id = generateId(`km-${subj.code.toLowerCase()}`);
+      const token = generateTokenCode();
+      const tokenHash = await sha256Hex(`${id}:${token}`);
+      const title = `${prefix} ${subj.shortName}`.slice(0, 120);
+
+      batch.set(doc(db, 'exams', id), {
+        id,
+        title,
+        subject: subj.name.slice(0, 80),
+        ...buildOptionalExamFields({
+          subjectCode: subj.code,
+          sessionId: params.sessionId,
+          sessionName: params.sessionName,
+          sessionDate: params.sessionDate,
+          startTime: params.startTime,
+          endTime: params.endTime,
+          room: params.room,
+        }),
+        gradeLevel: params.gradeLevel,
+        durationMinutes: Math.round(subj.defaultDuration),
+        maxViolations: Math.min(10, Math.max(1, Math.round(Number(params.maxViolations) || 3))),
+        showScoreToStudent: Boolean(params.showScoreToStudent),
+        active: true,
+        questionCount: 0,
+        tokenHash,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-      if (exists) {
-        skipped++;
-        continue;
+      batch.set(doc(db, 'exams', id, 'secrets', 'config'), {
+        token,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'exams', id, 'grading', 'keys'), {
+        answers: {},
+        updatedAt: serverTimestamp(),
+      });
+      created++;
+      batchExamCount++;
+
+      if (batchExamCount >= 5) {
+        await batch.commit();
+        batch = writeBatch(db);
+        batchExamCount = 0;
       }
     }
 
-    const id = generateId(`km-${subj.code.toLowerCase()}`);
-    const token = generateTokenCode();
-    const tokenHash = await sha256Hex(`${id}:${token}`);
-    const title = `${prefix} ${subj.shortName}`.slice(0, 120);
-
-    batch.set(doc(db, 'exams', id), {
-      id,
-      title,
-      subject: subj.name.slice(0, 80),
-      ...buildOptionalExamFields({
-        subjectCode: subj.code,
-        sessionId: params.sessionId,
-        sessionName: params.sessionName,
-        sessionDate: params.sessionDate,
-        startTime: params.startTime,
-        endTime: params.endTime,
-        room: params.room,
-      }),
-      gradeLevel: params.gradeLevel,
-      durationMinutes: Math.round(subj.defaultDuration),
-      maxViolations: Math.min(10, Math.max(1, Math.round(Number(params.maxViolations) || 3))),
-      showScoreToStudent: Boolean(params.showScoreToStudent),
-      active: true,
-      questionCount: 0,
-      tokenHash,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'exams', id, 'secrets', 'config'), {
-      token,
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'exams', id, 'grading', 'keys'), {
-      answers: {},
-      updatedAt: serverTimestamp(),
-    });
-    created++;
-  }
-
-  try {
-    if (created > 0) await batch.commit();
+    if (batchExamCount > 0) {
+      await batch.commit();
+    }
     return { created, skipped };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'exams-kurikulum-merdeka-batch');
@@ -1734,7 +1779,7 @@ export async function adminDuplicateExamToSession(
   });
 
   // Commit exam + secrets + grading keys + first batch of questions atomically
-  const FIRST_CHUNK = 12;
+  const FIRST_CHUNK = 10;
   questionPayloads.slice(0, FIRST_CHUNK).forEach(({ newQId, docData }) => {
     batch.set(doc(db, 'exams', id, 'questions', newQId), docData);
   });
@@ -1745,9 +1790,9 @@ export async function adminDuplicateExamToSession(
 
   try {
     await batch.commit();
-    for (let i = FIRST_CHUNK; i < questionPayloads.length; i += 15) {
+    for (let i = FIRST_CHUNK; i < questionPayloads.length; i += 10) {
       const chunkBatch = writeBatch(db);
-      questionPayloads.slice(i, i + 15).forEach(({ newQId, docData }) => {
+      questionPayloads.slice(i, i + 10).forEach(({ newQId, docData }) => {
         chunkBatch.set(doc(db, 'exams', id, 'questions', newQId), docData);
       });
       await chunkBatch.commit();
@@ -1956,8 +2001,8 @@ export async function adminImportQuestions(
   if (items.length === 0) return 0;
 
   try {
-    // Commit in chunks of 12 to stay comfortably below Firestore's 10MB batch limit when images are present
-    const CHUNK_SIZE = 12;
+    // Commit in chunks of 10 to stay well below Firestore's 20-rule-lookup & 10MB batch limits
+    const CHUNK_SIZE = 10;
     for (let i = 0; i < items.length; i += CHUNK_SIZE) {
       const batch = writeBatch(db);
       const slice = items.slice(i, i + CHUNK_SIZE);
