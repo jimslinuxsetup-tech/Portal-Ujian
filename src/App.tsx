@@ -48,7 +48,7 @@ export default function App() {
         setStaffRole(staff.role);
         setSchoolAdminProfile(staff.schoolAdmin);
         setTeacherProfile(staff.teacher);
-        if (staff.role === 'developer' || staff.role === 'school_admin') {
+        if (staff.role === 'developer') {
           try {
             await ensureSeedDataIfEmpty();
           } catch {
@@ -56,6 +56,8 @@ export default function App() {
           } finally {
             setSeedDone(true);
           }
+        } else {
+          setSeedDone(true);
         }
       } else {
         setStaffRole('none');

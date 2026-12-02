@@ -1,18 +1,23 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   KeyRound,
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   UserX,
   X,
 } from 'lucide-react';
+import { api } from '../../api';
 import {
   adminDeleteTeacher,
   adminGenerateTeachers,
@@ -21,7 +26,8 @@ import {
   developerGenerateSchoolAdmins,
   developerToggleSchoolAdminActive,
 } from '../../services/examFirestore';
-import type { SchoolAdminAccount, TeacherAccount } from '../../types';
+import type { ParsedTeacherDraft, SchoolAdminAccount, TeacherAccount } from '../../types';
+import { APPLE_EASE, SmoothBanner, SmoothModal } from '../MotionPrimitives';
 
 interface TeachersPanelProps {
   isDeveloper: boolean;
@@ -54,6 +60,11 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
   const [newlyCreatedAdmins, setNewlyCreatedAdmins] = useState<SchoolAdminAccount[]>([]);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [parsingFile, setParsingFile] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [parsedTeachers, setParsedTeachers] = useState<ParsedTeacherDraft[]>([]);
 
   const filteredTeachers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -250,27 +261,86 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
     }
   };
 
+  const handleTeacherFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingFile(true);
+    setError(null);
+    setUploadedFileName(file.name);
+    try {
+      const res = await api.parseTeacherRosterFile(file);
+      setParsedTeachers(res.teachers);
+    } catch (err) {
+      setParsedTeachers([]);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca file daftar guru.'
+      );
+    } finally {
+      setParsingFile(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleDownloadTeacherTemplate = async () => {
+    setError(null);
+    try {
+      await api.downloadRosterTemplate('teachers');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengunduh template Excel.');
+    }
+  };
+
+  const handleImportTeachersSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (parsedTeachers.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const created = await adminGenerateTeachers({
+        count: parsedTeachers.length,
+        entries: parsedTeachers,
+        existingCount: teachers.length,
+      });
+      setNewlyCreatedTeachers(created);
+      setAccountSection('teacher');
+      setMessage(
+        `${created.length} akun guru berhasil diimpor dan dibuatkan username & password otomatis.`
+      );
+      setParsedTeachers([]);
+      setUploadedFileName('');
+      await onRefresh();
+      setShowImportModal(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengimpor akun guru.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const showingAdmins = isDeveloper && accountSection === 'school_admin';
 
   return (
     <div className="space-y-5">
-      {message && (
-        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-900 flex items-center justify-between gap-3">
-          <span>{message}</span>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            className="text-emerald-700 hover:text-emerald-950 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(message)}
+        variant="success"
+        onDismiss={() => setMessage(null)}
+      >
+        {message}
+      </SmoothBanner>
 
-      {error && (
-        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-900 space-y-2">
+      <SmoothBanner
+        show={Boolean(error)}
+        variant="error"
+        onDismiss={() => setError(null)}
+        className="p-4"
+      >
+        <div className="space-y-2">
           <p>{error}</p>
-          {error.includes('Email/Password') && (
+          {error && error.includes('Email/Password') && (
             <p className="text-xs text-red-700">
               Buka{' '}
               <a
@@ -285,148 +355,171 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
             </p>
           )}
         </div>
-      )}
+      </SmoothBanner>
 
       {/* Newly Generated Admin TU Box */}
-      {newlyCreatedAdmins.length > 0 && (
-        <div className="bg-[#ECF7F0] border border-[#059669]/20 rounded-[24px] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#059669]" />
-              <h3 className="text-sm font-bold text-[#0B1320]">
-                Akun Admin TU Siap Diserahkan ({newlyCreatedAdmins.length})
-              </h3>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleCopyAllAdmins(newlyCreatedAdmins, 'new-admins')}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {copiedId === 'new-admins' ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedId === 'new-admins' ? 'Tersalin' : 'Salin Semua'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewlyCreatedAdmins([])}
-                className="p-1.5 text-[#64748B] hover:text-[#0B1320] cursor-pointer"
-                aria-label="Tutup daftar akun Admin TU baru"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {newlyCreatedAdmins.map((a) => (
-              <div
-                key={a.uid}
-                className="bg-white border border-black/[0.06] rounded-2xl p-3.5 text-xs space-y-1.5"
-              >
-                <p className="font-bold text-[#0B1320] truncate">{a.displayName}</p>
-                {a.roleLabel && <p className="text-[#64748B] truncate">{a.roleLabel}</p>}
-                <div className="pt-1 font-mono text-[11px] space-y-0.5 text-[#0B1320]">
-                  <p>
-                    User: <span className="font-bold text-[#006BFF]">{a.username}</span>
-                  </p>
-                  <p>
-                    Pass: <span className="font-bold text-[#059669]">{a.generatedPassword}</span>
-                  </p>
-                </div>
+      <AnimatePresence>
+        {newlyCreatedAdmins.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 10, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.985 }}
+            transition={{ duration: 0.26, ease: APPLE_EASE }}
+            className="bg-[#ECF7F0] border border-[#059669]/20 rounded-[24px] p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#059669]" />
+                <h3 className="text-sm font-bold text-[#0B1320]">
+                  Akun Admin TU Siap Diserahkan ({newlyCreatedAdmins.length})
+                </h3>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyAllAdmins(newlyCreatedAdmins, 'new-admins')}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#059669] hover:bg-[#047857] rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {copiedId === 'new-admins' ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedId === 'new-admins' ? 'Tersalin' : 'Salin Semua'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewlyCreatedAdmins([])}
+                  className="p-1.5 text-[#64748B] hover:text-[#0B1320] cursor-pointer"
+                  aria-label="Tutup daftar akun Admin TU baru"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {newlyCreatedAdmins.map((a) => (
+                <div
+                  key={a.uid}
+                  className="bg-white border border-black/[0.06] rounded-2xl p-3.5 text-xs space-y-1.5"
+                >
+                  <p className="font-bold text-[#0B1320] truncate">{a.displayName}</p>
+                  {a.roleLabel && <p className="text-[#64748B] truncate">{a.roleLabel}</p>}
+                  <div className="pt-1 font-mono text-[11px] space-y-0.5 text-[#0B1320]">
+                    <p>
+                      User: <span className="font-bold text-[#006BFF]">{a.username}</span>
+                    </p>
+                    <p>
+                      Pass: <span className="font-bold text-[#059669]">{a.generatedPassword}</span>
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Newly Generated Teachers Box */}
-      {newlyCreatedTeachers.length > 0 && (
-        <div className="bg-[#EEF4FF] border border-[#006BFF]/20 rounded-[24px] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-[#006BFF]" />
-              <h3 className="text-sm font-bold text-[#0B1320]">
-                Akun Guru Baru Siap Dibagikan ({newlyCreatedTeachers.length})
-              </h3>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleCopyAllTeachers(newlyCreatedTeachers, 'new-all')}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {copiedId === 'new-all' ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>{copiedId === 'new-all' ? 'Tersalin' : 'Salin Semua'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewlyCreatedTeachers([])}
-                className="p-1.5 text-[#64748B] hover:text-[#0B1320] cursor-pointer"
-                aria-label="Tutup daftar akun baru"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {newlyCreatedTeachers.map((t) => (
-              <div
-                key={t.uid}
-                className="bg-white border border-black/[0.06] rounded-2xl p-3.5 text-xs space-y-1.5"
-              >
-                <p className="font-bold text-[#0B1320] truncate">{t.displayName}</p>
-                {t.subject && <p className="text-[#64748B] truncate">{t.subject}</p>}
-                <div className="pt-1 font-mono text-[11px] space-y-0.5 text-[#0B1320]">
-                  <p>
-                    User: <span className="font-bold text-[#006BFF]">{t.username}</span>
-                  </p>
-                  <p>
-                    Pass: <span className="font-bold text-[#059669]">{t.generatedPassword}</span>
-                  </p>
-                </div>
+      <AnimatePresence>
+        {newlyCreatedTeachers.length > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 10, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.985 }}
+            transition={{ duration: 0.26, ease: APPLE_EASE }}
+            className="bg-[#EEF4FF] border border-[#006BFF]/20 rounded-[24px] p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#006BFF]" />
+                <h3 className="text-sm font-bold text-[#0B1320]">
+                  Akun Guru Baru Siap Dibagikan ({newlyCreatedTeachers.length})
+                </h3>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyAllTeachers(newlyCreatedTeachers, 'new-all')}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {copiedId === 'new-all' ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedId === 'new-all' ? 'Tersalin' : 'Salin Semua'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewlyCreatedTeachers([])}
+                  className="p-1.5 text-[#64748B] hover:text-[#0B1320] cursor-pointer"
+                  aria-label="Tutup daftar akun baru"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {newlyCreatedTeachers.map((t) => (
+                <div
+                  key={t.uid}
+                  className="bg-white border border-black/[0.06] rounded-2xl p-3.5 text-xs space-y-1.5"
+                >
+                  <p className="font-bold text-[#0B1320] truncate">{t.displayName}</p>
+                  {t.subject && <p className="text-[#64748B] truncate">{t.subject}</p>}
+                  <div className="pt-1 font-mono text-[11px] space-y-0.5 text-[#0B1320]">
+                    <p>
+                      User: <span className="font-bold text-[#006BFF]">{t.username}</span>
+                    </p>
+                    <p>
+                      Pass: <span className="font-bold text-[#059669]">{t.generatedPassword}</span>
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Toolbar */}
       <div className="bg-white border border-black/[0.06] rounded-[24px] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5 shadow-[0_10px_30px_rgba(11,19,32,0.04)]">
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
           {isDeveloper && (
-            <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full shrink-0">
-              <button
-                type="button"
-                onClick={() => setAccountSection('teacher')}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors ${
-                  accountSection === 'teacher'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                Akun Guru ({teachers.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setAccountSection('school_admin')}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors ${
-                  accountSection === 'school_admin'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                Admin TU ({schoolAdmins.length})
-              </button>
-            </div>
+            <LayoutGroup id="staffAccountSection">
+              <div className="inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full shrink-0">
+                {(
+                  [
+                    { id: 'teacher', label: `Akun Guru (${teachers.length})` },
+                    { id: 'school_admin', label: `Admin TU (${schoolAdmins.length})` },
+                  ] as const
+                ).map((sec) => {
+                  const active = accountSection === sec.id;
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => setAccountSection(sec.id)}
+                      className={`relative px-3.5 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors ${
+                        active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="staffSectionPill"
+                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                          className="absolute inset-0 bg-white rounded-full shadow-xs"
+                        />
+                      )}
+                      <span className="relative z-10">{sec.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </LayoutGroup>
           )}
 
           <div className="relative w-full sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
@@ -491,6 +584,17 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
                   </span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setShowImportModal(true);
+                }}
+                className="flex-1 sm:flex-initial justify-center px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Upload className="w-4 h-4 text-[#006BFF]" />
+                <span>Impor File Guru</span>
+              </button>
               <button
                 type="button"
                 onClick={() => openCreateModal('teacher')}
@@ -831,163 +935,311 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
       )}
 
       {/* Generate / Add Staff Account Modal */}
-      {showModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-md w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B1320] font-display">
-                {modalTarget === 'school_admin'
-                  ? 'Buat Akun Admin TU Sekolah'
-                  : 'Buat Akun Guru Otomatis'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="p-1 text-[#64748B] hover:text-[#0B1320] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <SmoothModal
+        open={showModal}
+        onClose={() => !busy && setShowModal(false)}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B1320] font-display">
+              {modalTarget === 'school_admin'
+                ? 'Buat Akun Admin TU Sekolah'
+                : 'Buat Akun Guru Otomatis'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowModal(false)}
+              className="p-1 text-[#64748B] hover:text-[#0B1320] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
+          <LayoutGroup id="staffGenerateMode">
             <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-full text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setMode('batch')}
-                className={`py-2 rounded-full cursor-pointer transition-colors ${
-                  mode === 'batch'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                Generate Banyak
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('single')}
-                className={`py-2 rounded-full cursor-pointer transition-colors ${
-                  mode === 'single'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                {modalTarget === 'school_admin' ? 'Tambah 1 Petugas' : 'Tambah 1 Guru'}
-              </button>
+              {(
+                [
+                  { id: 'batch', label: 'Generate Banyak' },
+                  {
+                    id: 'single',
+                    label: modalTarget === 'school_admin' ? 'Tambah 1 Petugas' : 'Tambah 1 Guru',
+                  },
+                ] as const
+              ).map((m) => {
+                const active = mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setMode(m.id)}
+                    className={`relative py-2 rounded-full cursor-pointer transition-colors ${
+                      active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="staffGenerateModePill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 bg-white rounded-full shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{m.label}</span>
+                  </button>
+                );
+              })}
             </div>
+          </LayoutGroup>
 
-            <form onSubmit={handleGenerate} className="space-y-3.5">
-              {mode === 'batch' ? (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0B1320] mb-1">
-                      {modalTarget === 'school_admin'
-                        ? 'Jumlah Akun Admin TU (1–10)'
-                        : 'Jumlah Akun Guru (1–25)'}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={modalTarget === 'school_admin' ? 10 : 25}
-                      value={batchCount}
-                      onChange={(e) =>
-                        setBatchCount(
-                          Math.max(
-                            1,
-                            Math.min(modalTarget === 'school_admin' ? 10 : 25, Number(e.target.value) || 1)
-                          )
-                        )
-                      }
-                      disabled={batchNamesText.trim().length > 0}
-                      className="w-full px-3.5 py-2 text-sm font-mono text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#0B1320] mb-1">
-                      Daftar Nama (Opsional, 1 nama per baris)
-                    </label>
-                    <textarea
-                      rows={4}
-                      value={batchNamesText}
-                      onChange={(e) => setBatchNamesText(e.target.value)}
-                      placeholder={
-                        modalTarget === 'school_admin'
-                          ? 'Staf TU 1\nStaf TU 2'
-                          : 'Pak Budi Santoso\nBu Siti Aminah\nPak Ahmad Fauzi'
-                      }
-                      className="w-full p-3 text-sm text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
-                    />
-                  </div>
-                </>
-              ) : (
+          <form onSubmit={handleGenerate} className="space-y-3.5">
+            {mode === 'batch' ? (
+              <>
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1320] mb-1">
-                    {modalTarget === 'school_admin' ? 'Nama Petugas TU' : 'Nama Guru'}
+                    {modalTarget === 'school_admin'
+                      ? 'Jumlah Akun Admin TU (1–10)'
+                      : 'Jumlah Akun Guru (1–25)'}
                   </label>
                   <input
-                    type="text"
-                    required
-                    value={singleName}
-                    onChange={(e) => setSingleName(e.target.value)}
-                    placeholder={
-                      modalTarget === 'school_admin'
-                        ? 'Contoh: Bapak Hendra (Tata Usaha)'
-                        : 'Contoh: Bu Rina Kusuma, S.Pd'
+                    type="number"
+                    min={1}
+                    max={modalTarget === 'school_admin' ? 10 : 25}
+                    value={batchCount}
+                    onChange={(e) =>
+                      setBatchCount(
+                        Math.max(
+                          1,
+                          Math.min(modalTarget === 'school_admin' ? 10 : 25, Number(e.target.value) || 1)
+                        )
+                      )
                     }
-                    className="w-full px-3.5 py-2 text-sm text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
+                    disabled={batchNamesText.trim().length > 0}
+                    className="w-full px-3.5 py-2 text-sm font-mono text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
                   />
                 </div>
-              )}
-
+                <div>
+                  <label className="block text-xs font-semibold text-[#0B1320] mb-1">
+                    Daftar Nama (Opsional, 1 nama per baris)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={batchNamesText}
+                    onChange={(e) => setBatchNamesText(e.target.value)}
+                    placeholder={
+                      modalTarget === 'school_admin'
+                        ? 'Staf TU 1\nStaf TU 2'
+                        : 'Pak Budi Santoso\nBu Siti Aminah\nPak Ahmad Fauzi'
+                    }
+                    className="w-full p-3 text-sm text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
+                  />
+                </div>
+              </>
+            ) : (
               <div>
                 <label className="block text-xs font-semibold text-[#0B1320] mb-1">
-                  {modalTarget === 'school_admin'
-                    ? 'Jabatan / Bagian (Opsional)'
-                    : 'Keterangan Mapel (Opsional)'}
+                  {modalTarget === 'school_admin' ? 'Nama Petugas TU' : 'Nama Guru'}
                 </label>
                 <input
                   type="text"
-                  value={labelField}
-                  onChange={(e) => setLabelField(e.target.value)}
+                  required
+                  value={singleName}
+                  onChange={(e) => setSingleName(e.target.value)}
                   placeholder={
                     modalTarget === 'school_admin'
-                      ? 'Petugas TU Sekolah'
-                      : 'Contoh: Matematika / Semua Mapel'
+                      ? 'Contoh: Bapak Hendra (Tata Usaha)'
+                      : 'Contoh: Bu Rina Kusuma, S.Pd'
                   }
                   className="w-full px-3.5 py-2 text-sm text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
                 />
               </div>
+            )}
 
-              <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#475569]">
-                Username dan password dibuat otomatis tanpa memerlukan email pribadi.
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1320] mb-1">
+                {modalTarget === 'school_admin'
+                  ? 'Jabatan / Bagian (Opsional)'
+                  : 'Keterangan Mapel (Opsional)'}
+              </label>
+              <input
+                type="text"
+                value={labelField}
+                onChange={(e) => setLabelField(e.target.value)}
+                placeholder={
+                  modalTarget === 'school_admin'
+                    ? 'Petugas TU Sekolah'
+                    : 'Contoh: Matematika / Semua Mapel'
+                }
+                className="w-full px-3.5 py-2 text-sm text-[#0B1320] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
+              />
+            </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#E5EAF0]">
+            <div className="p-3 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#475569] leading-relaxed">
+              Username dibuat ringkas sesuai nama (mis.{' '}
+              <span className="font-mono font-semibold text-[#0B1320]">
+                {modalTarget === 'school_admin' ? 'tu-hendra01' : 'guru-budi01'}
+              </span>
+              ) dengan password mudah diingat seperti{' '}
+              <span className="font-mono font-semibold text-[#059669]">Pintar42</span>.
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E5EAF0]">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="px-4 py-2 text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+              >
+                Batal
+              </button>
+              <motion.button
+                type="submit"
+                disabled={busy}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.14, ease: APPLE_EASE }}
+                className={`px-4 py-2 text-sm font-semibold text-white rounded-full cursor-pointer transition-colors disabled:bg-slate-300 ${
+                  modalTarget === 'school_admin'
+                    ? 'bg-[#059669] hover:bg-[#047857]'
+                    : 'bg-[#006BFF] hover:bg-[#0052CC]'
+                }`}
+              >
+                {busy ? 'Membuat Akun...' : 'Generate Sekarang'}
+              </motion.button>
+            </div>
+          </form>
+        </div>
+      </SmoothModal>
+
+      {/* Import Teacher File Modal */}
+      <SmoothModal
+        open={showImportModal}
+        onClose={() => !busy && setShowImportModal(false)}
+        maxWidthClass="max-w-xl"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B1320] font-display">
+              Impor Daftar Guru (Excel / Word / PDF)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowImportModal(false)}
+              className="p-1 text-[#64748B] hover:text-[#0B1320] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <form onSubmit={handleImportTeachersSubmit} className="space-y-4">
+            <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-[#475569]">
+                  Unggah file <strong>.xlsx</strong>, <strong>.docx</strong>, <strong>.pdf</strong>, atau <strong>.csv</strong> berisi nama &amp; mapel guru. Username &amp; password mudah diingat akan dibuatkan otomatis.
+                </p>
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-4 py-2 text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+                  onClick={handleDownloadTeacherTemplate}
+                  className="px-3 py-1.5 text-xs font-semibold text-[#006BFF] bg-[#EEF4FF] hover:bg-[#DCEBFF] rounded-full inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
                 >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className={`px-4 py-2 text-sm font-semibold text-white rounded-full cursor-pointer transition-colors disabled:bg-slate-300 ${
-                    modalTarget === 'school_admin'
-                      ? 'bg-[#059669] hover:bg-[#047857]'
-                      : 'bg-[#006BFF] hover:bg-[#0052CC]'
-                  }`}
-                >
-                  {busy ? 'Membuat Akun...' : 'Generate Sekarang'}
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Template Excel</span>
                 </button>
               </div>
-            </form>
-          </div>
+
+              <label className="flex items-center justify-center gap-2.5 px-4 py-4 rounded-2xl border-2 border-dashed border-[#CBD5E1] hover:border-[#006BFF] bg-white cursor-pointer transition-colors text-xs sm:text-sm font-semibold text-[#0B1320]">
+                <FileSpreadsheet className="w-5 h-5 text-[#006BFF] shrink-0" />
+                <span>
+                  {parsingFile
+                    ? 'Membaca daftar guru...'
+                    : uploadedFileName
+                    ? `File: ${uploadedFileName} (klik untuk ganti)`
+                    : 'Pilih File Excel (.xlsx), Word (.docx), PDF, atau CSV'}
+                </span>
+                <input
+                  type="file"
+                  accept=".xlsx,.docx,.doc,.pdf,.csv"
+                  onChange={handleTeacherFileUpload}
+                  disabled={parsingFile || busy}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {parsedTeachers.length > 0 && (
+              <div className="border border-black/[0.06] rounded-2xl overflow-hidden">
+                <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-black/[0.06] flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#0B1320]">
+                    Preview Terdeteksi ({parsedTeachers.length} guru)
+                  </span>
+                  <span className="text-[#64748B]">Bisa diedit sebelum generate</span>
+                </div>
+                <div className="max-h-60 overflow-y-auto divide-y divide-black/[0.06]">
+                  {parsedTeachers.map((t, idx) => (
+                    <div key={idx} className="p-2.5 flex items-center gap-2 text-xs">
+                      <input
+                        type="text"
+                        value={t.displayName}
+                        onChange={(e) =>
+                          setParsedTeachers((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, displayName: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Nama Guru"
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] font-semibold text-[#0B1320]"
+                      />
+                      <input
+                        type="text"
+                        value={t.subject}
+                        onChange={(e) =>
+                          setParsedTeachers((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, subject: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Mapel (opsional)"
+                        className="w-36 sm:w-44 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-[#475569]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setParsedTeachers((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="p-1.5 text-[#64748B] hover:text-red-700 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E5EAF0]">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="px-4 py-2 text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+              >
+                Batal
+              </button>
+              <motion.button
+                type="submit"
+                disabled={busy || parsingFile || parsedTeachers.length === 0}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.14, ease: APPLE_EASE }}
+                className="px-4 py-2 text-sm font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] disabled:bg-slate-300 rounded-full cursor-pointer transition-colors"
+              >
+                {busy
+                  ? 'Membuat Akun...'
+                  : `Generate ${parsedTeachers.length} Akun Guru`}
+              </motion.button>
+            </div>
+          </form>
         </div>
-      )}
+      </SmoothModal>
     </div>
   );
 };

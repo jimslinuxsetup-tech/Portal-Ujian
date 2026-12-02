@@ -77,6 +77,20 @@ export interface ParsedQuestionDraft {
   imageUrl?: string;
 }
 
+export interface ParsedStudentDraft {
+  nisn: string;
+  nama: string;
+  kelas: string;
+  ruang: string;
+  jenisKelamin: 'L' | 'P';
+  kodeUnik?: string;
+}
+
+export interface ParsedTeacherDraft {
+  displayName: string;
+  subject: string;
+}
+
 export interface ExamSession {
   id: string;
   name: string;

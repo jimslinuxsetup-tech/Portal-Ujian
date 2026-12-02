@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
+import { LayoutGroup, motion } from 'motion/react';
 import {
   Check,
   Copy,
+  Download,
+  FileSpreadsheet,
   Pencil,
   Plus,
   RefreshCw,
@@ -11,6 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { api } from '../../api';
 import {
   adminCreateStudent,
   adminDeleteStudent,
@@ -20,7 +24,8 @@ import {
   extractGradePrefix,
   generateStudentUniqueCode,
 } from '../../services/examFirestore';
-import type { Student } from '../../types';
+import type { ParsedStudentDraft, Student } from '../../types';
+import { APPLE_EASE, SmoothBanner, SmoothModal } from '../MotionPrimitives';
 
 interface StudentsPanelProps {
   students: Student[];
@@ -48,6 +53,10 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [showImport, setShowImport] = useState(false);
+  const [importMode, setImportMode] = useState<'file' | 'csv'>('file');
+  const [parsedStudents, setParsedStudents] = useState<ParsedStudentDraft[]>([]);
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [parsingFile, setParsingFile] = useState(false);
   const [csvText, setCsvText] = useState(
     '0094812091,Dina Kartika,IX A,Lab Komputer 1,P\n0094812092,Galih Prakoso,IX B,Lab Komputer 2,L'
   );
@@ -55,6 +64,7 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [codeManuallyEdited, setCodeManuallyEdited] = useState(false);
 
   const hasLegacyCodes = useMemo(
     () =>
@@ -96,9 +106,10 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
 
   const openCreate = () => {
     setEditingStudent(null);
+    setCodeManuallyEdited(false);
     setForm({
       ...EMPTY_FORM,
-      kodeUnik: generateStudentUniqueCode(EMPTY_FORM.kelas),
+      kodeUnik: generateStudentUniqueCode(EMPTY_FORM.kelas, EMPTY_FORM.nama),
     });
     setError(null);
     setShowModal(true);
@@ -106,6 +117,7 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
 
   const openEdit = (stu: Student) => {
     setEditingStudent(stu);
+    setCodeManuallyEdited(true);
     setForm({
       nisn: stu.nisn,
       nama: stu.nama,
@@ -180,73 +192,99 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
     }
   };
 
-  const handleCsvImport = async (e: React.FormEvent) => {
+  const handleRosterFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingFile(true);
+    setError(null);
+    setUploadedFileName(file.name);
+    try {
+      const res = await api.parseStudentRosterFile(file);
+      setParsedStudents(res.students);
+    } catch (err) {
+      setParsedStudents([]);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal membaca file siswa. Pastikan format file valid.'
+      );
+    } finally {
+      setParsingFile(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const lines = csvText
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      const rows = lines
-        .filter((l) => !l.toLowerCase().startsWith('nisn,'))
-        .map((line) => {
-          const cols = line.split(',').map((c) => c.trim());
-          return {
-            nisn: cols[0] || '',
-            nama: cols[1] || '',
-            kelas: cols[2] || 'IX A',
-            ruang: cols[3] || 'Lab Komputer 1',
-            jenisKelamin: cols[4] === 'P' ? 'P' : 'L',
-            kodeUnik: cols[5] || '',
-          };
-        });
+      let rows: ParsedStudentDraft[] = [];
+      if (importMode === 'file') {
+        if (parsedStudents.length === 0) {
+          throw new Error('Unggah file Excel, Word, PDF, atau CSV yang berisi data siswa terlebih dahulu.');
+        }
+        rows = parsedStudents;
+      } else {
+        const lines = csvText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        rows = lines
+          .filter((l) => !l.toLowerCase().startsWith('nisn,'))
+          .map((line) => {
+            const cols = line.split(/[,;]/).map((c) => c.trim());
+            return {
+              nisn: cols[0] || '',
+              nama: cols[1] || '',
+              kelas: cols[2] || 'IX A',
+              ruang: cols[3] || 'Lab Komputer 1',
+              jenisKelamin: cols[4]?.toUpperCase() === 'P' ? 'P' : 'L',
+              kodeUnik: cols[5] || '',
+            };
+          });
+      }
       const res = await adminImportStudentsBulk(rows);
       setMessage(
-        `Impor selesai: ${res.added} siswa ditambahkan (kode unik otomatis terisi), ${res.skipped} dilewati.`
+        `Impor selesai: ${res.added} siswa ditambahkan (kode unik otomatis terisi), ${res.skipped} dilewati (duplikat/tidak valid).`
       );
       await onRefresh();
+      setParsedStudents([]);
+      setUploadedFileName('');
       setShowImport(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal mengimpor CSV.');
+      setError(err instanceof Error ? err.message : 'Gagal mengimpor data siswa.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCsvText(reader.result);
-      }
-    };
-    reader.readAsText(file);
+  const handleDownloadTemplate = async () => {
+    setError(null);
+    try {
+      await api.downloadRosterTemplate('students');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengunduh template Excel.');
+    }
   };
 
   return (
     <div className="space-y-5">
-      {message && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between">
-          <span>{message}</span>
-          <button
-            type="button"
-            onClick={() => setMessage(null)}
-            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(message)}
+        variant="success"
+        onDismiss={() => setMessage(null)}
+      >
+        {message}
+      </SmoothBanner>
 
-      {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
-          {error}
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(error)}
+        variant="error"
+        onDismiss={() => setError(null)}
+      >
+        {error}
+      </SmoothBanner>
 
       {!readOnly && hasLegacyCodes && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -279,27 +317,37 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full w-full sm:w-auto shrink-0">
-            {[
-              { id: 'ALL', label: 'Semua' },
-              { id: 'VII', label: 'VII' },
-              { id: 'VIII', label: 'VIII' },
-              { id: 'IX', label: 'IX' },
-            ].map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => setGradeFilter(g.id)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors text-center whitespace-nowrap ${
-                  gradeFilter === g.id
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                {g.label}
-              </button>
-            ))}
-          </div>
+          <LayoutGroup id="studentsGradeFilter">
+            <div className="grid grid-cols-4 sm:inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-full w-full sm:w-auto shrink-0">
+              {[
+                { id: 'ALL', label: 'Semua' },
+                { id: 'VII', label: 'VII' },
+                { id: 'VIII', label: 'VIII' },
+                { id: 'IX', label: 'IX' },
+              ].map((g) => {
+                const active = gradeFilter === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setGradeFilter(g.id)}
+                    className={`relative px-3 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors text-center whitespace-nowrap ${
+                      active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="studentsGradePill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 bg-white rounded-full shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{g.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
         </div>
 
         {!readOnly ? (
@@ -318,12 +366,13 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
               type="button"
               onClick={() => {
                 setError(null);
+                setImportMode('file');
                 setShowImport(true);
               }}
               className="flex-1 sm:flex-initial justify-center px-4 py-2 text-xs sm:text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
             >
               <Upload className="w-4 h-4 text-[#006BFF]" />
-              <span>Impor CSV</span>
+              <span>Impor File</span>
             </button>
             <button
               type="button"
@@ -486,211 +535,355 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
       </div>
 
       {/* Add / Edit Student Modal */}
-      {showModal && !readOnly && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-md w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                {editingStudent ? 'Edit Data Siswa' : 'Tambah Siswa Baru'}
-              </h3>
+      <SmoothModal
+        open={showModal && !readOnly}
+        onClose={() => !busy && setShowModal(false)}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
+              {editingStudent ? 'Edit Data Siswa' : 'Tambah Siswa Baru'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowModal(false)}
+              className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <form onSubmit={handleSaveStudent} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                NISN (6–15 digit angka)
+              </label>
+              <input
+                type="text"
+                required
+                value={form.nisn}
+                onChange={(e) => setForm({ ...form, nisn: e.target.value })}
+                className="w-full px-3.5 py-2 text-sm font-mono tabular-nums text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF] transition-all"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                Nama Lengkap Siswa
+              </label>
+              <input
+                type="text"
+                required
+                value={form.nama}
+                onChange={(e) => {
+                  const nextNama = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    nama: nextNama,
+                    kodeUnik:
+                      !editingStudent && !codeManuallyEdited
+                        ? generateStudentUniqueCode(prev.kelas, nextNama)
+                        : prev.kodeUnik,
+                  }));
+                }}
+                className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF] transition-all"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                  Kelas
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={form.kelas}
+                  onChange={(e) => {
+                    const nextKelas = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      kelas: nextKelas,
+                      kodeUnik:
+                        !editingStudent && !codeManuallyEdited
+                          ? generateStudentUniqueCode(nextKelas, prev.nama)
+                          : prev.kodeUnik,
+                    }));
+                  }}
+                  placeholder="IX A"
+                  className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF] transition-all"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                  Ruang Ujian
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={form.ruang}
+                  onChange={(e) => setForm({ ...form, ruang: e.target.value })}
+                  placeholder="Lab Komputer 1"
+                  className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF] transition-all"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                  Jenis Kelamin
+                </label>
+                <select
+                  value={form.jenisKelamin}
+                  onChange={(e) =>
+                    setForm({ ...form, jenisKelamin: e.target.value === 'P' ? 'P' : 'L' })
+                  }
+                  className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
+                >
+                  <option value="L">Laki-laki (L)</option>
+                  <option value="P">Perempuan (P)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
+                  Kode Unik Siswa (Mudah Diingat)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    required
+                    value={form.kodeUnik}
+                    onChange={(e) => {
+                      setCodeManuallyEdited(true);
+                      setForm({ ...form, kodeUnik: e.target.value.toUpperCase() });
+                    }}
+                    className="w-full px-3 py-2 text-sm font-mono uppercase text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
+                  />
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.04 }}
+                    whileTap={{ scale: 0.94 }}
+                    transition={{ duration: 0.14, ease: APPLE_EASE }}
+                    onClick={() => {
+                      setCodeManuallyEdited(false);
+                      setForm((prev) => ({
+                        ...prev,
+                        kodeUnik: generateStudentUniqueCode(prev.kelas, prev.nama),
+                      }));
+                    }}
+                    className="px-2.5 py-2 text-xs font-semibold text-[#006BFF] bg-[#EEF4FF] hover:bg-[#DCEBFF] rounded-xl cursor-pointer shrink-0 transition-colors"
+                    title="Generate kode unik baru yang mudah diingat"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                  </motion.button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#E5EAF0]">
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="px-4 py-2 text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
               >
-                <X className="w-5 h-5" />
+                Batal
               </button>
+              <motion.button
+                type="submit"
+                disabled={busy}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.14, ease: APPLE_EASE }}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full cursor-pointer transition-colors"
+              >
+                {busy ? 'Menyimpan...' : 'Simpan Data'}
+              </motion.button>
             </div>
+          </form>
+        </div>
+      </SmoothModal>
 
-            <form onSubmit={handleSaveStudent} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                  NISN (6–15 digit angka)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.nisn}
-                  onChange={(e) => setForm({ ...form, nisn: e.target.value })}
-                  className="w-full px-3.5 py-2 text-sm font-mono tabular-nums text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                  Nama Lengkap Siswa
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={form.nama}
-                  onChange={(e) => setForm({ ...form, nama: e.target.value })}
-                  className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                    Kelas
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.kelas}
-                    onChange={(e) => setForm({ ...form, kelas: e.target.value })}
-                    placeholder="IX A"
-                    className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                    Ruang Ujian
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.ruang}
-                    onChange={(e) => setForm({ ...form, ruang: e.target.value })}
-                    placeholder="Lab Komputer 1"
-                    className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                    Jenis Kelamin
-                  </label>
-                  <select
-                    value={form.jenisKelamin}
-                    onChange={(e) =>
-                      setForm({ ...form, jenisKelamin: e.target.value === 'P' ? 'P' : 'L' })
-                    }
-                    className="w-full px-3.5 py-2 text-sm text-[#0B3558] border border-[#D0D7DE] rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
+      {/* Bulk File / CSV Import Modal */}
+      <SmoothModal
+        open={showImport && !readOnly}
+        onClose={() => !busy && setShowImport(false)}
+        maxWidthClass="max-w-2xl"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
+              Impor Data Siswa (Excel / Word / PDF / CSV)
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowImport(false)}
+              className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <LayoutGroup id="studentImportMode">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-full text-xs font-semibold">
+              {(
+                [
+                  { id: 'file', label: 'Upload Excel / Word / PDF' },
+                  { id: 'csv', label: 'Tempel Teks CSV' },
+                ] as const
+              ).map((m) => {
+                const active = importMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setImportMode(m.id)}
+                    className={`relative py-2 rounded-full cursor-pointer transition-colors ${
+                      active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                    }`}
                   >
-                    <option value="L">Laki-laki (L)</option>
-                    <option value="P">Perempuan (P)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#0B3558] mb-1">
-                    Kode Unik Siswa
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      required
-                      value={form.kodeUnik}
-                      onChange={(e) =>
-                        setForm({ ...form, kodeUnik: e.target.value.toUpperCase() })
-                      }
-                      className="w-full px-3 py-2 text-sm font-mono uppercase text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-                    />
+                    {active && (
+                      <motion.span
+                        layoutId="studentImportModePill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 bg-white rounded-full shadow-xs"
+                      />
+                    )}
+                    <span className="relative z-10">{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </LayoutGroup>
+
+          <form onSubmit={handleImportSubmit} className="space-y-4">
+            {importMode === 'file' ? (
+              <>
+                <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-[#475569]">
+                      Mendukung file <strong>.xlsx</strong>, <strong>.docx</strong> (tabel/daftar), <strong>.pdf</strong>, dan <strong>.csv</strong>. Kode Unik mudah diingat otomatis dibuat dari nama &amp; kelas siswa jika dikosongkan.
+                    </p>
                     <button
                       type="button"
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          kodeUnik: generateStudentUniqueCode(prev.kelas),
-                        }))
-                      }
-                      className="px-2.5 py-2 text-xs font-semibold text-[#006BFF] bg-[#EEF4FF] hover:bg-[#DCEBFF] rounded-xl cursor-pointer shrink-0"
-                      title="Generate kode unik baru"
+                      onClick={handleDownloadTemplate}
+                      className="px-3 py-1.5 text-xs font-semibold text-[#006BFF] bg-[#EEF4FF] hover:bg-[#DCEBFF] rounded-full inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
                     >
-                      <Sparkles className="w-4 h-4" />
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Template Excel</span>
                     </button>
                   </div>
+
+                  <label className="flex items-center justify-center gap-2.5 px-4 py-4 rounded-2xl border-2 border-dashed border-[#CBD5E1] hover:border-[#006BFF] bg-white cursor-pointer transition-colors text-xs sm:text-sm font-semibold text-[#0B1320]">
+                    <FileSpreadsheet className="w-5 h-5 text-[#006BFF] shrink-0" />
+                    <span>
+                      {parsingFile
+                        ? 'Membaca file siswa...'
+                        : uploadedFileName
+                        ? `File: ${uploadedFileName} (klik untuk ganti)`
+                        : 'Pilih File Excel (.xlsx), Word (.docx), PDF, atau CSV'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.docx,.doc,.pdf,.csv"
+                      onChange={handleRosterFileUpload}
+                      disabled={parsingFile || busy}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
-              </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-[#E5EAF0]">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="px-4 py-2 text-sm font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full cursor-pointer transition-colors"
-                >
-                  {busy ? 'Menyimpan...' : 'Simpan Data'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+                {parsedStudents.length > 0 && (
+                  <div className="border border-black/[0.06] rounded-2xl overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-black/[0.06] flex items-center justify-between text-xs">
+                      <span className="font-bold text-[#0B1320]">
+                        Preview Terdeteksi ({parsedStudents.length} siswa)
+                      </span>
+                      <span className="text-[#64748B]">Periksa sebelum simpan</span>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-white border-b border-black/[0.06] text-[#64748B]">
+                            <th className="py-2 px-3">NISN</th>
+                            <th className="py-2 px-3">Nama</th>
+                            <th className="py-2 px-3">Kelas</th>
+                            <th className="py-2 px-3">Ruang</th>
+                            <th className="py-2 px-3">L/P</th>
+                            <th className="py-2 px-2 text-right">Hapus</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-black/[0.06]">
+                          {parsedStudents.map((stu, idx) => (
+                            <tr key={`${stu.nisn}-${idx}`}>
+                              <td className="py-2 px-3 font-mono">{stu.nisn}</td>
+                              <td className="py-2 px-3 font-semibold text-[#0B1320]">{stu.nama}</td>
+                              <td className="py-2 px-3">{stu.kelas}</td>
+                              <td className="py-2 px-3 text-[#64748B]">{stu.ruang}</td>
+                              <td className="py-2 px-3">{stu.jenisKelamin}</td>
+                              <td className="py-2 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setParsedStudents((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-1 text-[#64748B] hover:text-red-700 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="text-xs text-[#476788] space-y-1">
+                  <p>
+                    Format kolom:{' '}
+                    <span className="font-mono text-[#0B3558] font-semibold">
+                      NISN,Nama,Kelas,Ruang,JK(L/P),KodeUnik(Opsional)
+                    </span>
+                  </p>
+                </div>
 
-      {/* Bulk CSV Import Modal */}
-      {showImport && !readOnly && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-lg w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                Impor Siswa (CSV)
-              </h3>
+                <textarea
+                  rows={6}
+                  value={csvText}
+                  onChange={(e) => setCsvText(e.target.value)}
+                  className="w-full p-3 text-xs font-mono text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
+                />
+              </>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E5EAF0]">
               <button
                 type="button"
                 onClick={() => setShowImport(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="px-4 py-2 text-sm font-semibold text-[#0B3558] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
               >
-                <X className="w-5 h-5" />
+                Batal
               </button>
+              <motion.button
+                type="submit"
+                disabled={busy || parsingFile || (importMode === 'file' && parsedStudents.length === 0)}
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.14, ease: APPLE_EASE }}
+                className="px-4 py-2 text-sm font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] disabled:bg-slate-300 rounded-full cursor-pointer transition-colors"
+              >
+                {busy
+                  ? 'Mengimpor...'
+                  : importMode === 'file'
+                  ? `Simpan ${parsedStudents.length} Siswa`
+                  : 'Proses Impor CSV'}
+              </motion.button>
             </div>
-
-            <form onSubmit={handleCsvImport} className="space-y-4">
-              <div className="text-xs text-[#476788] space-y-1">
-                <p>
-                  Format kolom:{' '}
-                  <span className="font-mono text-[#0B3558] font-semibold">
-                    NISN,Nama,Kelas,Ruang,JK(L/P),KodeUnik(Opsional)
-                  </span>
-                </p>
-                <input
-                  type="file"
-                  accept=".csv,text/csv"
-                  onChange={handleFileUpload}
-                  className="block w-full text-xs text-[#476788] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#BFDBFE] file:text-xs file:font-semibold file:text-[#006BFF] file:bg-[#EBF3FF] hover:file:bg-[#DCEBFF] mt-2"
-                />
-              </div>
-
-              <textarea
-                rows={6}
-                value={csvText}
-                onChange={(e) => setCsvText(e.target.value)}
-                className="w-full p-3 text-xs font-mono text-[#0B3558] border border-[#D0D7DE] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-[#006BFF]"
-              />
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#E5EAF0]">
-                <button
-                  type="button"
-                  onClick={() => setShowImport(false)}
-                  className="px-4 py-2 text-sm font-semibold text-[#0B3558] bg-white border border-[#D0D7DE] rounded-xl hover:bg-[#F8FAFC] cursor-pointer transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 text-sm font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-xl cursor-pointer transition-colors"
-                >
-                  {busy ? 'Mengimpor...' : 'Proses Impor CSV'}
-                </button>
-              </div>
-            </form>
-          </div>
+          </form>
         </div>
-      )}
+      </SmoothModal>
     </div>
   );
 };

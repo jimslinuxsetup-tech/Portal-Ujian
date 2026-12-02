@@ -41,6 +41,7 @@ import type {
   QuestionAdmin,
   QuestionType,
 } from '../../types';
+import { SmoothBanner, SmoothModal } from '../MotionPrimitives';
 
 interface ExamsPanelProps {
   exams: ExamAdmin[];
@@ -467,27 +468,24 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
 
   return (
     <div className="space-y-5">
-      {successMsg && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessMsg(null)}
-            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+      <SmoothBanner
+        show={Boolean(successMsg)}
+        variant="success"
+        onDismiss={() => setSuccessMsg(null)}
+      >
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
         </div>
-      )}
+      </SmoothBanner>
 
-      {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
-          {error}
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(error)}
+        variant="error"
+        onDismiss={() => setError(null)}
+      >
+        {error}
+      </SmoothBanner>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Exam List */}
@@ -895,25 +893,24 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
       </div>
 
       {/* New Exam Modal (with Kurikulum Merdeka Subject & Session Picker) */}
-      {showExamModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B3558]/50 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-lg w-full bg-white border border-[#E5EAF0] rounded-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,53,88,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                Buat Jadwal Ujian Baru
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowExamModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <SmoothModal
+        open={showExamModal}
+        onClose={() => !busy && setShowExamModal(false)}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
+              Buat Jadwal Ujian Baru
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowExamModal(false)}
+              className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
             <form onSubmit={handleCreateExam} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-[#0B3558] mb-1">
@@ -1142,17 +1139,16 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </SmoothModal>
 
       {/* Duplicate Exam to New Session Modal */}
-      {showDuplicateSessionModal && currentExam && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-md w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
+      <SmoothModal
+        open={Boolean(showDuplicateSessionModal && currentExam)}
+        onClose={() => !busy && setShowDuplicateSessionModal(false)}
+        maxWidthClass="max-w-md"
+      >
+        {currentExam && (
+          <div className="space-y-4">
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E5EAF0]">
               <div>
                 <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
@@ -1165,7 +1161,7 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowDuplicateSessionModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1316,29 +1312,28 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </SmoothModal>
 
       {/* Add / Edit Question Modal (PG & ESAI) */}
-      {showQModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B3558]/50 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-lg w-full bg-white border border-[#E5EAF0] rounded-3xl p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,53,88,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                {editingQ ? 'Edit Soal Ujian' : 'Tambah Soal Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowQModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <SmoothModal
+        open={showQModal}
+        onClose={() => !busy && setShowQModal(false)}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
+              {editingQ ? 'Edit Soal Ujian' : 'Tambah Soal Baru'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowQModal(false)}
+              className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
             <form
               onSubmit={handleSaveQuestion}
@@ -1572,18 +1567,18 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
         </div>
-      )}
+      </SmoothModal>
 
       {/* Import DOCX / PDF / Excel Modal */}
-      {showImportModal && currentExam && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B3558]/50 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-3xl w-full bg-white border border-[#E5EAF0] rounded-3xl p-4 sm:p-6 space-y-5 max-h-[92vh] flex flex-col shadow-[0_20px_50px_rgba(11,53,88,0.18)]">
+      <SmoothModal
+        open={Boolean(showImportModal && currentExam)}
+        onClose={() => !importingDrafts && setShowImportModal(false)}
+        maxWidthClass="max-w-3xl"
+        panelClassName="bg-white border border-black/[0.06] rounded-[28px] p-4 sm:p-6 shadow-[0_24px_60px_rgba(11,19,32,0.18)] max-h-[92vh] flex flex-col space-y-5"
+      >
+        {currentExam && (
+          <>
             <div className="flex items-start justify-between gap-4 pb-3 border-b border-[#E5EAF0] shrink-0">
               <div>
                 <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
@@ -1593,7 +1588,7 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowImportModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1844,27 +1839,25 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
                   : `Simpan ${drafts.length} Soal ke Bank Soal`}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmoothModal>
 
       {/* Lightbox Image Preview Modal (Proctor Bank Soal) */}
-      {previewImageSrc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setPreviewImageSrc(null)}
-          className="fixed inset-0 z-50 bg-[#0B1320]/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-w-3xl w-full bg-white rounded-3xl p-3 sm:p-4 shadow-2xl"
-          >
+      <SmoothModal
+        open={Boolean(previewImageSrc)}
+        onClose={() => setPreviewImageSrc(null)}
+        maxWidthClass="max-w-3xl"
+        overlayClassName="bg-[#0B1320]/80 backdrop-blur-sm"
+        panelClassName="relative bg-white rounded-3xl p-3 sm:p-4 shadow-2xl"
+      >
+        {previewImageSrc && (
+          <div>
             <button
               type="button"
               onClick={() => setPreviewImageSrc(null)}
               aria-label="Tutup pratinjau gambar"
-              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-[#0B1320]/80 text-white hover:bg-[#0B1320] flex items-center justify-center cursor-pointer"
+              className="absolute top-3 right-3 w-8 h-8 rounded-full bg-[#0B1320]/80 text-white hover:bg-[#0B1320] flex items-center justify-center cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1874,8 +1867,8 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
               className="max-h-[80vh] w-auto mx-auto rounded-2xl object-contain"
             />
           </div>
-        </div>
-      )}
+        )}
+      </SmoothModal>
     </div>
   );
 };

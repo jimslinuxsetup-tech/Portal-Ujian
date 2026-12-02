@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { LayoutGroup, motion } from 'motion/react';
 import {
   Check,
   ClipboardCheck,
@@ -17,6 +18,7 @@ import {
   adminUpdateExam,
 } from '../../services/examFirestore';
 import type { ExamAdmin, MonitorAttemptRow } from '../../types';
+import { SmoothBanner, SmoothModal } from '../MotionPrimitives';
 
 interface MonitorPanelProps {
   exams: ExamAdmin[];
@@ -202,11 +204,13 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
-          {error}
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(error)}
+        variant="error"
+        onDismiss={() => setError(null)}
+      >
+        {error}
+      </SmoothBanner>
 
       {activeExam && (
         <div className="bg-white border border-black/[0.06] rounded-[24px] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-[0_10px_30px_rgba(11,19,32,0.04)]">
@@ -303,27 +307,37 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-2xl sm:rounded-full w-full sm:w-auto">
-          {[
-            { id: 'ALL', label: 'Semua' },
-            { id: 'SEDANG_UJIAN', label: 'Sedang Ujian' },
-            { id: 'TERKUNCI', label: 'Terkunci' },
-            { id: 'SELESAI', label: 'Selesai' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap text-center cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-white text-[#0B1320] shadow-xs'
-                  : 'text-[#64748B] hover:text-[#0B1320]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <LayoutGroup id="monitorStatusFilter">
+          <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-2xl sm:rounded-full w-full sm:w-auto">
+            {[
+              { id: 'ALL', label: 'Semua' },
+              { id: 'SEDANG_UJIAN', label: 'Sedang Ujian' },
+              { id: 'TERKUNCI', label: 'Terkunci' },
+              { id: 'SELESAI', label: 'Selesai' },
+            ].map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`relative px-3 py-1.5 text-xs font-semibold rounded-full transition-colors whitespace-nowrap text-center cursor-pointer ${
+                    active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="monitorStatusPill"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute inset-0 bg-white rounded-full shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </LayoutGroup>
 
         <button
           type="button"
@@ -573,17 +587,17 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
       </div>
 
       {/* Violation Log Inspector Modal */}
-      {inspectRow && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-lg w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
+      <SmoothModal
+        open={Boolean(inspectRow)}
+        onClose={() => setInspectRow(null)}
+        maxWidthClass="max-w-lg"
+      >
+        {inspectRow && (
+          <div className="space-y-4">
             <div className="flex items-start justify-between gap-4 pb-3 border-b border-[#E5EAF0]">
               <div>
                 <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                  Catatan Aktivitas & Pelanggaran Tab
+                  Catatan Aktivitas &amp; Pelanggaran Tab
                 </h3>
                 <p className="text-xs text-[#476788] mt-0.5">
                   {inspectRow.student.nama} ·{' '}
@@ -593,7 +607,7 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectRow(null)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -625,7 +639,7 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => handleAttemptAction(inspectRow, 'unlock')}
-                  className="px-4 py-2 text-xs font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-xl cursor-pointer transition-colors"
+                  className="px-4 py-2 text-xs font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full cursor-pointer transition-colors"
                 >
                   Buka Kunci Siswa
                 </button>
@@ -633,23 +647,24 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectRow(null)}
-                className="px-4 py-2 text-xs font-semibold text-[#0B3558] bg-[#F1F5F9] hover:bg-[#E2E8F0] rounded-xl cursor-pointer transition-colors"
+                className="px-4 py-2 text-xs font-semibold text-[#0B3558] bg-[#F1F5F9] hover:bg-[#E2E8F0] rounded-full cursor-pointer transition-colors"
               >
                 Tutup
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </SmoothModal>
 
       {/* Essay Grading Modal */}
-      {gradingRow && gradingExam && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B3558]/50 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-2xl w-full bg-white border border-[#E5EAF0] rounded-3xl p-6 space-y-5 max-h-[90vh] flex flex-col shadow-[0_20px_50px_rgba(11,53,88,0.18)]">
+      <SmoothModal
+        open={Boolean(gradingRow && gradingExam)}
+        onClose={() => !savingGrades && setGradingRow(null)}
+        maxWidthClass="max-w-2xl"
+        panelClassName="bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 shadow-[0_24px_60px_rgba(11,19,32,0.18)] max-h-[90vh] flex flex-col space-y-5"
+      >
+        {gradingRow && gradingExam && (
+          <>
             <div className="flex items-start justify-between gap-4 pb-3 border-b border-[#E5EAF0] shrink-0">
               <div>
                 <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
@@ -664,7 +679,7 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setGradingRow(null)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -782,22 +797,22 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setGradingRow(null)}
-                  className="px-4 py-2 text-sm font-semibold text-[#0B3558] bg-white border border-[#D0D7DE] rounded-xl hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+                  className="px-4 py-2 text-sm font-semibold text-[#0B3558] bg-white border border-[#D0D7DE] rounded-full hover:bg-[#F8FAFC] cursor-pointer transition-colors"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={savingGrades}
-                  className="px-5 py-2 text-sm font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-xl cursor-pointer transition-colors"
+                  className="px-5 py-2 text-sm font-bold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full cursor-pointer transition-colors"
                 >
                   {savingGrades ? 'Menyimpan...' : 'Simpan Nilai & Hitung Total'}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </SmoothModal>
     </div>
   );
 };

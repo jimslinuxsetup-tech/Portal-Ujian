@@ -7,6 +7,12 @@ import {
   buildExcelQuestionTemplate,
   parseQuestionsFromFile,
 } from './server/questionParser.ts';
+import {
+  buildExcelStudentTemplate,
+  buildExcelTeacherTemplate,
+  parseStudentsFromFile,
+  parseTeachersFromFile,
+} from './server/rosterParser.ts';
 
 dotenv.config();
 
@@ -88,6 +94,85 @@ async function startServer() {
             err instanceof Error
               ? err.message
               : 'Gagal membaca isi file soal. Pastikan file tidak rusak atau terenkripsi.',
+        });
+      }
+    });
+  });
+
+  // Download Excel Template for Student or Teacher Import
+  app.get('/api/roster-template', async (req: Request, res: Response) => {
+    const kind = req.query.type === 'teachers' ? 'teachers' : 'students';
+    try {
+      const buf =
+        kind === 'teachers'
+          ? await buildExcelTeacherTemplate()
+          : await buildExcelStudentTemplate();
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="template-${kind === 'teachers' ? 'guru' : 'siswa'}-ujiansmp.xlsx"`
+      );
+      res.send(buf);
+    } catch {
+      res.status(500).json({ error: 'Gagal membuat template Excel.' });
+    }
+  });
+
+  // Stateless XLSX / DOCX / PDF / CSV Parser for Student & Teacher Roster Import
+  app.post('/api/parse-roster', (req: Request, res: Response) => {
+    const kind = req.query.type === 'teachers' ? 'teachers' : 'students';
+    upload.single('file')(req, res, async (uploadErr: unknown) => {
+      if (uploadErr) {
+        const msg =
+          uploadErr instanceof Error ? uploadErr.message : 'Gagal mengunggah file.';
+        res.status(400).json({ error: msg });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({
+          error: 'Pilih file .xlsx, .docx, .pdf, atau .csv terlebih dahulu.',
+        });
+        return;
+      }
+
+      try {
+        if (kind === 'teachers') {
+          const teachers = await parseTeachersFromFile(
+            req.file.buffer,
+            req.file.originalname
+          );
+          if (teachers.length === 0) {
+            res.status(400).json({
+              error:
+                'Tidak ada data guru yang terdeteksi. Pastikan berisi daftar nama guru (tabel Excel/Word, daftar bernomor, atau satu nama per baris).',
+            });
+            return;
+          }
+          res.json({ teachers });
+          return;
+        }
+
+        const students = await parseStudentsFromFile(
+          req.file.buffer,
+          req.file.originalname
+        );
+        if (students.length === 0) {
+          res.status(400).json({
+            error:
+              'Tidak ada data siswa yang terdeteksi. Pastikan setiap siswa memiliki NISN (6–15 digit angka) dan Nama.',
+          });
+          return;
+        }
+        res.json({ students });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Gagal membaca isi file. Pastikan file tidak rusak atau terenkripsi.',
         });
       }
     });

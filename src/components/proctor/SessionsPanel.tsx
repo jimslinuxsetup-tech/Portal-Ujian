@@ -24,6 +24,7 @@ import {
   adminUpdateSession,
 } from '../../services/examFirestore';
 import type { ExamAdmin, ExamSession } from '../../types';
+import { SmoothBanner, SmoothModal } from '../MotionPrimitives';
 
 interface SessionsPanelProps {
   sessions: ExamSession[];
@@ -282,27 +283,24 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {successMsg && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessMsg(null)}
-            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+      <SmoothBanner
+        show={Boolean(successMsg)}
+        variant="success"
+        onDismiss={() => setSuccessMsg(null)}
+      >
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
         </div>
-      )}
+      </SmoothBanner>
 
-      {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
-          {error}
-        </div>
-      )}
+      <SmoothBanner
+        show={Boolean(error)}
+        variant="error"
+        onDismiss={() => setError(null)}
+      >
+        {error}
+      </SmoothBanner>
 
       {/* Top Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -525,25 +523,24 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
       )}
 
       {/* Modal: Create / Edit Session */}
-      {showSessionModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-lg w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
-              <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
-                {editingSession ? 'Edit Sesi Ujian' : 'Tambah Sesi Ujian Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowSessionModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <SmoothModal
+        open={showSessionModal}
+        onClose={() => !busy && setShowSessionModal(false)}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5EAF0]">
+            <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
+              {editingSession ? 'Edit Sesi Ujian' : 'Tambah Sesi Ujian Baru'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowSessionModal(false)}
+              className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
             {!editingSession && (
               <div className="space-y-1.5">
@@ -697,17 +694,16 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </SmoothModal>
 
       {/* Modal: Quick Add Exam (Mapel Kurikulum Merdeka) to Selected Session */}
-      {addExamSession && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B1320]/50 backdrop-blur-xs flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-md w-full bg-white border border-black/[0.06] rounded-[28px] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-[0_20px_50px_rgba(11,19,32,0.18)]">
+      <SmoothModal
+        open={Boolean(addExamSession)}
+        onClose={() => !busy && setAddExamSession(null)}
+        maxWidthClass="max-w-md"
+      >
+        {addExamSession && (
+          <div className="space-y-4">
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E5EAF0]">
               <div>
                 <h3 className="text-lg font-extrabold text-[#0B3558] font-display">
@@ -721,7 +717,7 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setAddExamSession(null)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
+                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -852,29 +848,28 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </SmoothModal>
 
       {/* Modal: Batch Generate Kurikulum Merdeka Subjects */}
-      {showKmBatchModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-[#0B3558]/50 backdrop-blur-[2px] flex items-center justify-center p-4 sm:p-6"
-        >
-          <div className="max-w-2xl w-full bg-white border border-[#E5EAF0] rounded-3xl p-4 sm:p-6 space-y-4 max-h-[90vh] flex flex-col shadow-[0_20px_50px_rgba(11,53,88,0.18)]">
-            <div className="flex items-center justify-between gap-4 pb-3 border-b border-[#E5EAF0] shrink-0">
-              <h3 className="text-base font-extrabold text-[#0B3558] font-display">
-                Pilih Mapel Kurikulum Merdeka (SMP)
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowKmBatchModal(false)}
-                className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <SmoothModal
+        open={showKmBatchModal}
+        onClose={() => !busy && setShowKmBatchModal(false)}
+        maxWidthClass="max-w-2xl"
+        panelClassName="bg-white border border-black/[0.06] rounded-[28px] p-4 sm:p-6 shadow-[0_24px_60px_rgba(11,19,32,0.18)] max-h-[90vh] flex flex-col space-y-4"
+      >
+        <div className="flex items-center justify-between gap-4 pb-3 border-b border-[#E5EAF0] shrink-0">
+          <h3 className="text-base font-extrabold text-[#0B3558] font-display">
+            Pilih Mapel Kurikulum Merdeka (SMP)
+          </h3>
+          <button
+            type="button"
+            onClick={() => setShowKmBatchModal(false)}
+            className="p-1 text-[#476788] hover:text-[#0B3558] cursor-pointer transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
             <form
               onSubmit={handleBatchSubmit}
@@ -1039,9 +1034,7 @@ export const SessionsPanel: React.FC<SessionsPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </SmoothModal>
     </div>
   );
 };

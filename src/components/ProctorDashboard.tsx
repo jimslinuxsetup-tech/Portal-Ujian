@@ -26,6 +26,7 @@ import type {
   TeacherAccount,
 } from '../types';
 import { AppNavbar } from './AppNavbar';
+import { APPLE_EASE, SmoothBanner } from './MotionPrimitives';
 import { ExamsPanel } from './proctor/ExamsPanel';
 import { MonitorPanel } from './proctor/MonitorPanel';
 import { SessionsPanel } from './proctor/SessionsPanel';
@@ -44,8 +45,6 @@ interface ProctorDashboardProps {
 }
 
 type ProctorTab = 'monitor' | 'sessions' | 'students' | 'exams' | 'teachers';
-
-const APPLE_EASE = [0.22, 1, 0.36, 1] as const;
 
 const ALL_PROCTOR_TABS: Array<{
   id: ProctorTab;
@@ -113,7 +112,7 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
     if (!user || !isStaff) return;
     setLoadError(null);
     try {
-      if (isAdmin && !seedReadyRef.current) {
+      if (isDeveloper && !seedReadyRef.current) {
         await ensureSeedDataIfEmpty();
         onSeedCompletedRef.current();
       }
@@ -124,7 +123,7 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
         err instanceof Error ? err.message : 'Gagal memuat data pengawas dari server.'
       );
     }
-  }, [isAdmin, isStaff, staffRole, user]);
+  }, [isDeveloper, isStaff, staffRole, user]);
 
   useEffect(() => {
     if (!user || !isStaff) return;
@@ -239,116 +238,137 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
               </h1>
             </div>
 
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-full text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setLoginMode('staff');
-                }}
-                className={`py-2 rounded-full cursor-pointer transition-colors ${
-                  loginMode === 'staff'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                Admin TU / Guru
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setLoginMode('developer');
-                }}
-                className={`py-2 rounded-full cursor-pointer transition-colors ${
-                  loginMode === 'developer'
-                    ? 'bg-white text-[#0B1320] shadow-xs'
-                    : 'text-[#64748B] hover:text-[#0B1320]'
-                }`}
-              >
-                Developer
-              </button>
-            </div>
-
-            {authError && (
-              <div
-                role="alert"
-                className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 text-left"
-              >
-                {authError}
+            <LayoutGroup id="proctorLoginMode">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-full text-xs font-semibold">
+                {(
+                  [
+                    { id: 'staff', label: 'Admin TU / Guru' },
+                    { id: 'developer', label: 'Developer' },
+                  ] as const
+                ).map((modeTab) => {
+                  const active = loginMode === modeTab.id;
+                  return (
+                    <button
+                      key={modeTab.id}
+                      type="button"
+                      onClick={() => {
+                        setAuthError(null);
+                        setLoginMode(modeTab.id);
+                      }}
+                      className={`relative py-2 rounded-full cursor-pointer transition-colors ${
+                        active ? 'text-[#0B1320]' : 'text-[#64748B] hover:text-[#0B1320]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="proctorLoginModePill"
+                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                          className="absolute inset-0 bg-white rounded-full shadow-xs"
+                        />
+                      )}
+                      <span className="relative z-10">{modeTab.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-            )}
+            </LayoutGroup>
 
-            {loginMode === 'staff' ? (
-              <form onSubmit={handleStaffLogin} className="space-y-3.5">
-                <div>
-                  <label
-                    htmlFor="staff-username"
-                    className="block text-xs font-semibold text-[#0B1320] mb-1"
-                  >
-                    Username (TU / Guru)
-                  </label>
-                  <input
-                    id="staff-username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="tu-01-abc atau guru-01-xyz"
-                    autoComplete="username"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="staff-password"
-                    className="block text-xs font-semibold text-[#0B1320] mb-1"
-                  >
-                    Password
-                  </label>
-                  <input
-                    id="staff-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    autoComplete="current-password"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
-                  />
-                </div>
-                <motion.button
-                  type="submit"
-                  disabled={signingIn}
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.98 }}
-                  transition={{ duration: 0.16, ease: APPLE_EASE }}
-                  className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(0,107,255,0.2)]"
+            <SmoothBanner
+              show={Boolean(authError)}
+              variant="error"
+              onDismiss={() => setAuthError(null)}
+              className="text-xs text-left p-3"
+            >
+              {authError}
+            </SmoothBanner>
+
+            <AnimatePresence mode="wait" initial={false}>
+              {loginMode === 'staff' ? (
+                <motion.form
+                  key="staff-login-form"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.2, ease: APPLE_EASE }}
+                  onSubmit={handleStaffLogin}
+                  className="space-y-3.5"
                 >
-                  <KeyRound className="w-4 h-4" />
-                  <span>{signingIn ? 'Memeriksa...' : 'Masuk Portal Staf'}</span>
-                </motion.button>
-                <p className="text-[11px] text-center text-[#64748B]">
-                  Petugas TU &amp; Guru masuk memakai username dan password tanpa akun Google.
-                </p>
-              </form>
-            ) : (
-              <div className="space-y-4 text-center">
-                <p className="text-xs text-[#64748B]">
-                  Khusus pengembang sistem untuk setup awal dan pembuatan akun Admin TU sekolah.
-                </p>
-                <motion.button
-                  type="button"
-                  onClick={handleGoogleLogin}
-                  disabled={signingIn}
-                  whileHover={{ scale: 1.01 }}
-                  whileTap={{ scale: 0.98 }}
-                  transition={{ duration: 0.16, ease: APPLE_EASE }}
-                  className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#0B1320] hover:bg-[#1E293B] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(11,19,32,0.16)]"
+                  <div>
+                    <label
+                      htmlFor="staff-username"
+                      className="block text-xs font-semibold text-[#0B1320] mb-1"
+                    >
+                      Username (TU / Guru)
+                    </label>
+                    <input
+                      id="staff-username"
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="tu-01 atau guru-budi01"
+                      autoComplete="username"
+                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] transition-all"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="staff-password"
+                      className="block text-xs font-semibold text-[#0B1320] mb-1"
+                    >
+                      Password
+                    </label>
+                    <input
+                      id="staff-password"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      autoComplete="current-password"
+                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] transition-all"
+                    />
+                  </div>
+                  <motion.button
+                    type="submit"
+                    disabled={signingIn}
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.98 }}
+                    transition={{ duration: 0.16, ease: APPLE_EASE }}
+                    className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(0,107,255,0.2)]"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>{signingIn ? 'Memeriksa...' : 'Masuk Portal Staf'}</span>
+                  </motion.button>
+                  <p className="text-[11px] text-center text-[#64748B]">
+                    Petugas TU &amp; Guru masuk memakai username dan password tanpa akun Google.
+                  </p>
+                </motion.form>
+              ) : (
+                <motion.div
+                  key="dev-login-form"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.2, ease: APPLE_EASE }}
+                  className="space-y-4 text-center"
                 >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{signingIn ? 'Menghubungkan...' : 'Masuk Developer (Google)'}</span>
-                </motion.button>
-              </div>
-            )}
+                  <p className="text-xs text-[#64748B]">
+                    Khusus pengembang sistem untuk setup awal dan pembuatan akun Admin TU sekolah.
+                  </p>
+                  <motion.button
+                    type="button"
+                    onClick={handleGoogleLogin}
+                    disabled={signingIn}
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.98 }}
+                    transition={{ duration: 0.16, ease: APPLE_EASE }}
+                    className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#0B1320] hover:bg-[#1E293B] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(11,19,32,0.16)]"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>{signingIn ? 'Menghubungkan...' : 'Masuk Developer (Google)'}</span>
+                  </motion.button>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.div>
         </main>
       </div>
@@ -487,11 +507,14 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
-        {loadError && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-800">
-            {loadError}
-          </div>
-        )}
+        <SmoothBanner
+          show={Boolean(loadError)}
+          variant="error"
+          onDismiss={() => setLoadError(null)}
+          className="mb-5"
+        >
+          {loadError}
+        </SmoothBanner>
 
         <AnimatePresence mode="wait">
           {loadingOverview && !overview ? (
@@ -561,10 +584,10 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
           ) : overview ? (
             <motion.div
               key={`proctor-${activeTab}`}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.22, ease: APPLE_EASE }}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.24, ease: APPLE_EASE }}
             >
               {activeTab === 'monitor' && (
                 <MonitorPanel

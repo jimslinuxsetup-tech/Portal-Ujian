@@ -89,44 +89,119 @@ export function extractGradePrefix(kelas: string): string {
   return upper;
 }
 
-export function generateStudentUniqueCode(kelas?: string): string {
-  const cleanGrade = extractGradePrefix(kelas || '').replace(/[^A-Z0-9]/g, '');
-  const prefix = cleanGrade && cleanGrade.length <= 4 ? `S${cleanGrade}` : 'SMP';
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = new Uint8Array(5);
-  crypto.getRandomValues(bytes);
-  let rand = '';
-  for (let i = 0; i < 5; i++) {
-    rand += chars[bytes[i] % chars.length];
+const MEMORABLE_WORDS_ID = [
+  'Bintang',
+  'Cahaya',
+  'Cerdas',
+  'Damai',
+  'Fajar',
+  'Harapan',
+  'Ilmu',
+  'Jujur',
+  'Karya',
+  'Lentera',
+  'Mandiri',
+  'Mulia',
+  'Pelita',
+  'Pintar',
+  'Prestasi',
+  'Rajin',
+  'Sahabat',
+  'Santun',
+  'Semangat',
+  'Sukses',
+  'Tekun',
+  'Unggul',
+];
+
+const CLEAR_TWO_DIGITS = [
+  '23', '24', '25', '26', '27', '28', '29',
+  '32', '34', '35', '36', '37', '38', '39',
+  '42', '43', '45', '46', '47', '48', '49',
+  '52', '53', '54', '56', '57', '58', '59',
+  '62', '63', '64', '65', '67', '68', '69',
+  '72', '73', '74', '75', '76', '78', '79',
+  '82', '83', '84', '85', '86', '87', '89',
+  '92', '93', '94', '95', '96', '97', '98',
+];
+
+const STAFF_TITLE_TOKENS = new Set([
+  'pak', 'bu', 'bapak', 'ibu', 'ust', 'ustadz', 'ustadzah',
+  'drs', 'dra', 'ir', 'h', 'hj', 'kh', 'prof', 'dr',
+  'spd', 'mpd', 'sag', 'skom', 'ssi', 'se', 'sh', 'mm', 'mag',
+  'staf', 'petugas', 'guru', 'pengampu', 'admin', 'tu',
+]);
+
+function pickCryptoItem<T>(list: readonly T[]): T {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return list[arr[0] % list.length];
+}
+
+function compactClassForCode(kelas?: string): string {
+  const raw = (kelas || '').trim().toUpperCase();
+  if (!raw) return 'SMP';
+  const match = raw.match(/^(IX|VIII|VII|9|8|7)[\s\-]*([A-Z0-9]{1,2})?/);
+  if (match) {
+    const gradeMap: Record<string, string> = {
+      IX: '9',
+      '9': '9',
+      VIII: '8',
+      '8': '8',
+      VII: '7',
+      '7': '7',
+    };
+    const gradeNum = gradeMap[match[1]] || match[1];
+    const sec = (match[2] || '').replace(/[^A-Z0-9]/g, '');
+    return `${gradeNum}${sec}`.slice(0, 4);
   }
-  return `${prefix}${rand}`;
+  const clean = raw.replace(/[^A-Z0-9]/g, '').slice(0, 4);
+  return clean || 'SMP';
+}
+
+function extractNameSlug(rawName?: string, maxLen = 8): string {
+  if (!rawName) return '';
+  const tokens = rawName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+  const meaningful = tokens.filter((t) => !STAFF_TITLE_TOKENS.has(t));
+  const candidates = meaningful.length > 0 ? meaningful : tokens;
+  const preferred = candidates.find((t) => t.length >= 3) || candidates[0] || '';
+  return preferred.slice(0, maxLen);
+}
+
+export function generateStudentUniqueCode(kelas?: string, nama?: string): string {
+  const nameWord = extractNameSlug(nama, 6).toUpperCase();
+  const baseWord =
+    nameWord.length >= 3
+      ? nameWord
+      : pickCryptoItem(MEMORABLE_WORDS_ID).toUpperCase().slice(0, 6);
+  const classTag = compactClassForCode(kelas);
+  const numTag = pickCryptoItem(CLEAR_TWO_DIGITS);
+  return `${baseWord}${classTag}${numTag}`.slice(0, 16);
 }
 
 function generateStaffCredentials(
   prefix: 'guru' | 'tu',
-  sequenceNum: number
+  sequenceNum: number,
+  displayName?: string,
+  attemptOffset = 0
 ): {
   username: string;
   password: string;
 } {
   const numStr = String(sequenceNum).padStart(2, '0');
-  const uChars = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const pChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const uBytes = new Uint8Array(3);
-  const pBytes = new Uint8Array(8);
-  crypto.getRandomValues(uBytes);
-  crypto.getRandomValues(pBytes);
-  let suffix = '';
-  for (let i = 0; i < 3; i++) {
-    suffix += uChars[uBytes[i] % uChars.length];
-  }
-  let rawPwd = '';
-  for (let i = 0; i < 8; i++) {
-    rawPwd += pChars[pBytes[i] % pChars.length];
-  }
+  const slug = extractNameSlug(displayName, 10);
+  const base = slug.length >= 3 ? `${prefix}-${slug}${numStr}` : `${prefix}-${numStr}`;
+  const username = (attemptOffset > 0 ? `${base}-${attemptOffset + 1}` : base).slice(0, 36);
+  const word = pickCryptoItem(MEMORABLE_WORDS_ID);
+  const digits = pickCryptoItem(CLEAR_TWO_DIGITS);
   return {
-    username: `${prefix}-${numStr}-${suffix}`,
-    password: `${rawPwd.slice(0, 4)}-${rawPwd.slice(4)}`,
+    username,
+    password: `${word}${digits}`,
   };
 }
 
@@ -864,7 +939,9 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
   const isAdmin = role === 'developer' || role === 'school_admin';
   const isDeveloper = role === 'developer';
   try {
-    await ensureDefaultSessionsIfEmpty();
+    if (isDeveloper) {
+      await ensureDefaultSessionsIfEmpty();
+    }
     const [stuSnap, examSnap, sesSnap, attSnap, teacherSnap, schoolAdminSnap] = await Promise.all([
       getDocs(collection(db, 'students')),
       getDocs(collection(db, 'exams')),
@@ -1038,7 +1115,10 @@ export async function adminCreateStudent(input: Omit<Student, 'id'>): Promise<vo
   }
 
   const rawCode = (input.kodeUnik || input.pin || '').trim().toUpperCase();
-  const cleanCode = rawCode.length >= 4 ? rawCode.slice(0, 24) : generateStudentUniqueCode(input.kelas);
+  const cleanCode =
+    rawCode.length >= 4
+      ? rawCode.slice(0, 24)
+      : generateStudentUniqueCode(input.kelas, input.nama);
 
   const id = generateId('stu');
   const lookupHash = await sha256Hex(cleanCode);
@@ -1164,55 +1244,65 @@ export async function adminImportStudentsBulk(
 
   let added = 0;
   let skipped = 0;
-  const batch = writeBatch(db);
-
-  for (const r of rows.slice(0, 150)) {
-    const cleanNisn = (r.nisn || '').trim();
-    const cleanNama = (r.nama || '').trim();
-    if (!/^\d{6,15}$/.test(cleanNisn) || !cleanNama || existingNisn.has(cleanNisn)) {
-      skipped++;
-      continue;
-    }
-    existingNisn.add(cleanNisn);
-    const id = generateId('stu');
-    const kelas = (r.kelas || 'IX A').trim().slice(0, 20);
-    const ruang = (r.ruang || 'Lab Komputer 1').trim().slice(0, 40);
-    const jk = r.jenisKelamin === 'P' ? 'P' : 'L';
-    let code = (r.kodeUnik || r.pin || '').trim().toUpperCase().slice(0, 24);
-    if (code.length < 4 || code === '123456' || existingCodes.has(code)) {
-      do {
-        code = generateStudentUniqueCode(kelas);
-      } while (existingCodes.has(code));
-    }
-    existingCodes.add(code);
-    const lookupHash = await sha256Hex(code);
-
-    batch.set(doc(db, 'students', id), {
-      id,
-      nisn: cleanNisn,
-      nama: cleanNama.slice(0, 80),
-      kelas,
-      ruang,
-      jenisKelamin: jk,
-      kodeUnik: code,
-      pin: code,
-      lookupHash,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'studentLookup', lookupHash), {
-      studentId: id,
-      nisn: cleanNisn,
-      nama: cleanNama.slice(0, 80),
-      kelas,
-      ruang,
-      jenisKelamin: jk,
-    });
-    added++;
-  }
+  let batch = writeBatch(db);
+  let batchStudents = 0;
 
   try {
-    if (added > 0) await batch.commit();
+    for (const r of rows.slice(0, 500)) {
+      const cleanNisn = (r.nisn || '').trim();
+      const cleanNama = (r.nama || '').trim();
+      if (!/^\d{6,15}$/.test(cleanNisn) || !cleanNama || existingNisn.has(cleanNisn)) {
+        skipped++;
+        continue;
+      }
+      existingNisn.add(cleanNisn);
+      const id = generateId('stu');
+      const kelas = (r.kelas || 'IX A').trim().slice(0, 20);
+      const ruang = (r.ruang || 'Lab Komputer 1').trim().slice(0, 40);
+      const jk = r.jenisKelamin === 'P' ? 'P' : 'L';
+      let code = (r.kodeUnik || r.pin || '').trim().toUpperCase().slice(0, 24);
+      if (code.length < 4 || code === '123456' || existingCodes.has(code)) {
+        do {
+          code = generateStudentUniqueCode(kelas, cleanNama);
+        } while (existingCodes.has(code));
+      }
+      existingCodes.add(code);
+      const lookupHash = await sha256Hex(code);
+
+      batch.set(doc(db, 'students', id), {
+        id,
+        nisn: cleanNisn,
+        nama: cleanNama.slice(0, 80),
+        kelas,
+        ruang,
+        jenisKelamin: jk,
+        kodeUnik: code,
+        pin: code,
+        lookupHash,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'studentLookup', lookupHash), {
+        studentId: id,
+        nisn: cleanNisn,
+        nama: cleanNama.slice(0, 80),
+        kelas,
+        ruang,
+        jenisKelamin: jk,
+      });
+      added++;
+      batchStudents++;
+
+      if (batchStudents >= 100) {
+        await batch.commit();
+        batch = writeBatch(db);
+        batchStudents = 0;
+      }
+    }
+
+    if (batchStudents > 0) {
+      await batch.commit();
+    }
     return { added, skipped };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'students');
@@ -1235,7 +1325,7 @@ export async function adminSyncAllStudentUniqueCodes(students: Student[]): Promi
     const needsNewCode = code.length < 4 || code === '123456';
     if (needsNewCode) {
       do {
-        code = generateStudentUniqueCode(stu.kelas);
+        code = generateStudentUniqueCode(stu.kelas, stu.nama);
       } while (usedCodes.has(code));
       usedCodes.add(code);
     }
@@ -1295,15 +1385,15 @@ export async function developerGenerateSchoolAdmins(input: {
     const displayName = (customName || `Admin TU ${String(seq).padStart(2, '0')}`).slice(0, 80);
 
     let uid = '';
-    let creds = generateStaffCredentials('tu', seq);
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let creds = generateStaffCredentials('tu', seq, customName);
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         uid = await provisionTeacherAuthAccount(creds.username, creds.password);
         break;
       } catch (err) {
         const code = (err as { code?: string })?.code ?? '';
         if (code === 'auth/email-already-in-use') {
-          creds = generateStaffCredentials('tu', seq + attempt + 10);
+          creds = generateStaffCredentials('tu', seq, customName, attempt + 1);
           continue;
         }
         if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
@@ -1376,6 +1466,7 @@ export async function developerDeleteSchoolAdmin(adminUid: string): Promise<void
 export async function adminGenerateTeachers(input: {
   count: number;
   displayNames?: string[];
+  entries?: Array<{ displayName: string; subject?: string }>;
   subject?: string;
   existingCount?: number;
 }): Promise<TeacherAccount[]> {
@@ -1384,26 +1475,31 @@ export async function adminGenerateTeachers(input: {
     throw new Error('Masuk sebagai Admin TU atau Developer terlebih dahulu.');
   }
 
-  const total = Math.min(25, Math.max(1, Math.round(input.count)));
-  const subject = (input.subject ?? '').trim().slice(0, 80);
+  const entryList = input.entries && input.entries.length > 0 ? input.entries.slice(0, 100) : null;
+  const total = entryList
+    ? entryList.length
+    : Math.min(100, Math.max(1, Math.round(input.count)));
+  const fallbackSubject = (input.subject ?? '').trim().slice(0, 80);
   const startIndex = (input.existingCount ?? 0) + 1;
   const created: TeacherAccount[] = [];
 
   for (let i = 0; i < total; i++) {
     const seq = startIndex + i;
-    const customName = input.displayNames?.[i]?.trim();
+    const entry = entryList?.[i];
+    const customName = entry?.displayName?.trim() || input.displayNames?.[i]?.trim();
     const displayName = (customName || `Guru Pengampu ${String(seq).padStart(2, '0')}`).slice(0, 80);
+    const subject = (entry?.subject?.trim() || fallbackSubject).slice(0, 80);
 
     let uid = '';
-    let creds = generateStaffCredentials('guru', seq);
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let creds = generateStaffCredentials('guru', seq, customName);
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
         uid = await provisionTeacherAuthAccount(creds.username, creds.password);
         break;
       } catch (err) {
         const code = (err as { code?: string })?.code ?? '';
         if (code === 'auth/email-already-in-use') {
-          creds = generateStaffCredentials('guru', seq + attempt + 10);
+          creds = generateStaffCredentials('guru', seq, customName, attempt + 1);
           continue;
         }
         if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
