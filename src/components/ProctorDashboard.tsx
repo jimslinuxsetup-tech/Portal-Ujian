@@ -1,0 +1,616 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import {
+  ArrowLeft,
+  KeyRound,
+  LogOut,
+  ShieldAlert,
+  Sparkles,
+  UserCheck,
+} from 'lucide-react';
+import { auth, googleProvider, teacherUsernameToEmail } from '../firebase';
+import {
+  ensureSeedDataIfEmpty,
+  loadAdminOverviewOnce,
+  subscribeAttemptsRealtime,
+} from '../services/examFirestore';
+import type {
+  AdminOverviewPayload,
+  SchoolAdminAccount,
+  StaffRole,
+  TeacherAccount,
+} from '../types';
+import { AppNavbar } from './AppNavbar';
+import { ExamsPanel } from './proctor/ExamsPanel';
+import { MonitorPanel } from './proctor/MonitorPanel';
+import { SessionsPanel } from './proctor/SessionsPanel';
+import { StudentsPanel } from './proctor/StudentsPanel';
+import { TeachersPanel } from './proctor/TeachersPanel';
+
+interface ProctorDashboardProps {
+  user: User | null;
+  staffRole: StaffRole;
+  schoolAdminProfile: SchoolAdminAccount | null;
+  teacherProfile: TeacherAccount | null;
+  seedReady: boolean;
+  onSeedCompleted: () => void;
+  onLogout: () => Promise<void>;
+  onBackToStudent: () => void;
+}
+
+type ProctorTab = 'monitor' | 'sessions' | 'students' | 'exams' | 'teachers';
+
+const APPLE_EASE = [0.22, 1, 0.36, 1] as const;
+
+const ALL_PROCTOR_TABS: Array<{
+  id: ProctorTab;
+  label: string;
+  shortLabel: string;
+  adminOnly?: boolean;
+}> = [
+  { id: 'monitor', label: 'Monitoring', shortLabel: 'Monitoring' },
+  { id: 'sessions', label: 'Sesi Ujian', shortLabel: 'Sesi' },
+  { id: 'exams', label: 'Bank Soal & Mapel', shortLabel: 'Soal' },
+  { id: 'students', label: 'Data Siswa', shortLabel: 'Siswa' },
+  { id: 'teachers', label: 'Akun Guru & TU', shortLabel: 'Akun', adminOnly: true },
+];
+
+export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
+  user,
+  staffRole,
+  schoolAdminProfile,
+  teacherProfile,
+  seedReady,
+  onSeedCompleted,
+  onLogout,
+  onBackToStudent,
+}) => {
+  const [loginMode, setLoginMode] = useState<'staff' | 'developer'>('staff');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<ProctorTab>('monitor');
+  const [selectedExamForBank, setSelectedExamForBank] = useState<string | undefined>(undefined);
+  const [overview, setOverview] = useState<AdminOverviewPayload | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const isDeveloper = staffRole === 'developer';
+  const isAdmin = staffRole === 'developer' || staffRole === 'school_admin';
+  const isStaff = isAdmin || staffRole === 'teacher';
+
+  const visibleTabs = ALL_PROCTOR_TABS.filter((tab) => !tab.adminOnly || isAdmin).map(
+    (tab) =>
+      tab.id === 'teachers' && !isDeveloper
+        ? { ...tab, label: 'Akun Guru', shortLabel: 'Guru' }
+        : tab
+  );
+
+  const onSeedCompletedRef = useRef(onSeedCompleted);
+  useEffect(() => {
+    onSeedCompletedRef.current = onSeedCompleted;
+  }, [onSeedCompleted]);
+
+  const seedReadyRef = useRef(seedReady);
+  useEffect(() => {
+    seedReadyRef.current = seedReady;
+  }, [seedReady]);
+
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'teachers') {
+      setActiveTab('monitor');
+    }
+  }, [isAdmin, activeTab]);
+
+  const fetchOverview = useCallback(async () => {
+    if (!user || !isStaff) return;
+    setLoadError(null);
+    try {
+      if (isAdmin && !seedReadyRef.current) {
+        await ensureSeedDataIfEmpty();
+        onSeedCompletedRef.current();
+      }
+      const data = await loadAdminOverviewOnce(staffRole);
+      setOverview(data);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'Gagal memuat data pengawas dari server.'
+      );
+    }
+  }, [isAdmin, isStaff, staffRole, user]);
+
+  useEffect(() => {
+    if (!user || !isStaff) return;
+    let active = true;
+    setLoadingOverview(true);
+    fetchOverview().finally(() => {
+      if (active) setLoadingOverview(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [fetchOverview, isStaff, user]);
+
+  useEffect(() => {
+    if (!user || !isStaff || activeTab !== 'monitor') return;
+    const unsubAttempts = subscribeAttemptsRealtime((rows) => {
+      setOverview((prev) => (prev ? { ...prev, attempts: rows } : prev));
+    });
+    return () => {
+      unsubAttempts();
+    };
+  }, [activeTab, isStaff, user]);
+
+  const handleStaffLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const cleanUser = username.trim().toLowerCase();
+    if (!cleanUser || !password) {
+      setAuthError('Masukkan username dan password Admin TU atau Guru.');
+      return;
+    }
+    setSigningIn(true);
+    try {
+      await signInWithEmailAndPassword(
+        auth,
+        teacherUsernameToEmail(cleanUser),
+        password
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+        setAuthError(
+          'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method).'
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setAuthError('Username atau password salah.');
+      } else {
+        setAuthError('Gagal masuk. Periksa kembali username dan password Anda.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Jendela login Google ditutup sebelum selesai.');
+      } else {
+        setAuthError('Gagal masuk dengan akun Google. Silakan coba lagi.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const backToStudentButton = (
+    <motion.button
+      type="button"
+      onClick={onBackToStudent}
+      whileHover={{ scale: 1.02 }}
+      whileTap={{ scale: 0.97 }}
+      transition={{ duration: 0.16, ease: APPLE_EASE }}
+      className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B1320] hover:bg-[#1E293B] rounded-full transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+    >
+      <ArrowLeft className="w-3.5 h-3.5" />
+      <span>Portal Siswa</span>
+    </motion.button>
+  );
+
+  // Treat unauthenticated or anonymous student sessions as needing staff login
+  if (!user || user.isAnonymous) {
+    return (
+      <div className="min-h-screen bg-[#FBFBFD] text-[#0B1320] flex flex-col">
+        <AppNavbar onBrandClick={onBackToStudent} rightSlot={backToStudentButton} />
+
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.975 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.4, ease: APPLE_EASE }}
+            className="max-w-sm w-full bg-white border border-black/[0.06] rounded-[28px] p-6 sm:p-7 space-y-5 shadow-[0_24px_60px_rgba(11,19,32,0.08)]"
+          >
+            <div className="text-center space-y-2">
+              <img
+                src="/assets/aistudio/SMP_Logo__Tanpa_Kompres__a32fc1aa.png"
+                alt="Logo SMP Modern NU Plemahan Kediri"
+                className="w-14 h-14 object-contain mx-auto"
+              />
+              <h1 className="text-xl font-bold text-[#0B1320] font-display tracking-tight">
+                Panel Admin TU &amp; Guru
+              </h1>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1F5F9] rounded-full text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setLoginMode('staff');
+                }}
+                className={`py-2 rounded-full cursor-pointer transition-colors ${
+                  loginMode === 'staff'
+                    ? 'bg-white text-[#0B1320] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0B1320]'
+                }`}
+              >
+                Admin TU / Guru
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setLoginMode('developer');
+                }}
+                className={`py-2 rounded-full cursor-pointer transition-colors ${
+                  loginMode === 'developer'
+                    ? 'bg-white text-[#0B1320] shadow-xs'
+                    : 'text-[#64748B] hover:text-[#0B1320]'
+                }`}
+              >
+                Developer
+              </button>
+            </div>
+
+            {authError && (
+              <div
+                role="alert"
+                className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 text-left"
+              >
+                {authError}
+              </div>
+            )}
+
+            {loginMode === 'staff' ? (
+              <form onSubmit={handleStaffLogin} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="staff-username"
+                    className="block text-xs font-semibold text-[#0B1320] mb-1"
+                  >
+                    Username (TU / Guru)
+                  </label>
+                  <input
+                    id="staff-username"
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="tu-01-abc atau guru-01-xyz"
+                    autoComplete="username"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="staff-password"
+                    className="block text-xs font-semibold text-[#0B1320] mb-1"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="staff-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    autoComplete="current-password"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF]"
+                  />
+                </div>
+                <motion.button
+                  type="submit"
+                  disabled={signingIn}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: APPLE_EASE }}
+                  className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(0,107,255,0.2)]"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{signingIn ? 'Memeriksa...' : 'Masuk Portal Staf'}</span>
+                </motion.button>
+                <p className="text-[11px] text-center text-[#64748B]">
+                  Petugas TU &amp; Guru masuk memakai username dan password tanpa akun Google.
+                </p>
+              </form>
+            ) : (
+              <div className="space-y-4 text-center">
+                <p className="text-xs text-[#64748B]">
+                  Khusus pengembang sistem untuk setup awal dan pembuatan akun Admin TU sekolah.
+                </p>
+                <motion.button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={signingIn}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: APPLE_EASE }}
+                  className="w-full px-5 py-3 text-sm font-semibold text-white bg-[#0B1320] hover:bg-[#1E293B] disabled:bg-slate-300 rounded-full transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-[0_8px_20px_rgba(11,19,32,0.16)]"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{signingIn ? 'Menghubungkan...' : 'Masuk Developer (Google)'}</span>
+                </motion.button>
+              </div>
+            )}
+          </motion.div>
+        </main>
+      </div>
+    );
+  }
+
+  if (!isStaff) {
+    return (
+      <div className="min-h-screen bg-[#FBFBFD] text-[#0B1320] flex flex-col">
+        <AppNavbar onBrandClick={onBackToStudent} rightSlot={backToStudentButton} />
+
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.975 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.4, ease: APPLE_EASE }}
+            className="max-w-sm w-full bg-white border border-black/[0.06] rounded-[28px] p-6 sm:p-7 space-y-5 text-center shadow-[0_24px_60px_rgba(11,19,32,0.08)]"
+          >
+            <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-bold text-[#0B1320] font-display">
+                Akses Staf Diperlukan
+              </h1>
+              <p className="text-xs text-[#64748B] leading-relaxed">
+                Akun yang sedang masuk tidak memiliki akses Admin TU, Guru, atau Developer aktif.
+              </p>
+            </div>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={onLogout}
+                className="flex-1 px-4 py-2.5 text-xs font-semibold text-white bg-[#006BFF] hover:bg-[#0052CC] rounded-full cursor-pointer transition-colors"
+              >
+                Ganti Akun
+              </button>
+              <button
+                type="button"
+                onClick={onBackToStudent}
+                className="flex-1 px-4 py-2.5 text-xs font-semibold text-[#0B1320] bg-white border border-[#D0D7DE] hover:bg-[#F8FAFC] rounded-full cursor-pointer transition-colors"
+              >
+                Portal Siswa
+              </button>
+            </div>
+          </motion.div>
+        </main>
+      </div>
+    );
+  }
+
+  const roleBadgeText = isDeveloper
+    ? 'Developer'
+    : staffRole === 'school_admin'
+    ? `Admin TU · ${schoolAdminProfile?.displayName || 'Sekolah'}`
+    : `Guru · ${teacherProfile?.displayName || 'Pengampu'}`;
+
+  return (
+    <div className="min-h-screen bg-[#FBFBFD] text-[#0B1320] flex flex-col">
+      <AppNavbar
+        onBrandClick={onBackToStudent}
+        centerSlot={
+          <LayoutGroup id="proctorDesktopNav">
+            <nav className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium">
+              {visibleTabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'text-[#006BFF] font-semibold'
+                        : 'text-[#475569] hover:text-[#0B1320]'
+                    }`}
+                  >
+                    {tab.label}
+                    {isActive && (
+                      <motion.span
+                        layoutId="proctorTabIndicator"
+                        transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                        className="absolute inset-x-0 bottom-0 h-0.5 bg-[#006BFF] rounded-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </LayoutGroup>
+        }
+        rightSlot={
+          <>
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EEF4FF] text-[#006BFF] text-xs font-semibold whitespace-nowrap max-w-[200px] truncate">
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{roleBadgeText}</span>
+            </span>
+            {backToStudentButton}
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Keluar"
+              aria-label="Keluar"
+              className="p-2 text-[#64748B] hover:text-red-700 hover:bg-red-50 rounded-full cursor-pointer transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </>
+        }
+        mobileSubBarClassName="lg:hidden"
+        mobileSubBar={
+          <nav
+            className={`grid gap-1 text-[11px] sm:text-xs font-semibold ${
+              visibleTabs.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
+          >
+            {visibleTabs.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`py-1.5 px-1 sm:px-2 rounded-full transition-colors whitespace-nowrap truncate text-center cursor-pointer ${
+                    isActive
+                      ? 'bg-[#0B1320] text-white'
+                      : 'text-[#475569] hover:text-[#0B1320]'
+                  }`}
+                >
+                  {tab.shortLabel}
+                </button>
+              );
+            })}
+          </nav>
+        }
+      />
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {loadError && (
+          <div className="mb-5 p-3.5 rounded-2xl bg-red-50 border border-red-200 text-sm text-red-800">
+            {loadError}
+          </div>
+        )}
+
+        <AnimatePresence mode="wait">
+          {loadingOverview && !overview ? (
+            <motion.div
+              key="proctor-skeleton"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2, ease: APPLE_EASE }}
+              className="space-y-5"
+              aria-label="Memuat dasbor pengawas"
+            >
+              <div className="bg-white border border-black/[0.06] rounded-[24px] p-5 flex items-center justify-between gap-4 shadow-[0_10px_30px_rgba(11,19,32,0.03)]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-[#EEF4FF] flex items-center justify-center shrink-0">
+                    <motion.span
+                      animate={{ rotate: 360 }}
+                      transition={{ duration: 1.1, repeat: Infinity, ease: 'linear' }}
+                      className="w-4 h-4 rounded-full border-2 border-[#006BFF]/20 border-t-[#006BFF] block"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#0B1320] font-display truncate">
+                      Memuat Dasbor Admin TU &amp; Guru
+                    </p>
+                    <p className="text-xs text-[#64748B] truncate">
+                      Menyiapkan sesi ujian, bank soal, dan data peserta...
+                    </p>
+                  </div>
+                </div>
+                <div className="hidden sm:block w-36 h-1.5 rounded-full bg-[#E5EAF0] overflow-hidden shrink-0">
+                  <motion.div
+                    className="h-full w-16 rounded-full bg-gradient-to-r from-[#006BFF] to-[#059669]"
+                    animate={{ x: ['-100%', '240%'] }}
+                    transition={{ duration: 1.25, repeat: Infinity, ease: APPLE_EASE }}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="bg-white border border-black/[0.06] rounded-2xl p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="h-3 w-20 rounded-full portal-shimmer" />
+                    <div className="h-7 w-16 rounded-xl portal-shimmer" />
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-white border border-black/[0.06] rounded-[24px] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="h-9 w-48 rounded-xl portal-shimmer" />
+                  <div className="h-9 w-32 rounded-xl portal-shimmer" />
+                </div>
+                <div className="space-y-2.5 pt-2">
+                  {[0, 1, 2, 3].map((row) => (
+                    <div
+                      key={row}
+                      className="h-12 w-full rounded-xl portal-shimmer"
+                    />
+                  ))}
+                </div>
+              </div>
+            </motion.div>
+          ) : overview ? (
+            <motion.div
+              key={`proctor-${activeTab}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: APPLE_EASE }}
+            >
+              {activeTab === 'monitor' && (
+                <MonitorPanel
+                  exams={overview.exams}
+                  attempts={overview.attempts}
+                  onRefresh={fetchOverview}
+                />
+              )}
+              {activeTab === 'sessions' && (
+                <SessionsPanel
+                  sessions={overview.sessions}
+                  exams={overview.exams}
+                  onRefresh={fetchOverview}
+                  onOpenExamInBank={(examId) => {
+                    setSelectedExamForBank(examId);
+                    setActiveTab('exams');
+                  }}
+                />
+              )}
+              {activeTab === 'students' && (
+                <StudentsPanel
+                  students={overview.students}
+                  readOnly={!isAdmin}
+                  onRefresh={fetchOverview}
+                />
+              )}
+              {activeTab === 'exams' && (
+                <ExamsPanel
+                  exams={overview.exams}
+                  sessions={overview.sessions}
+                  initialSelectedId={selectedExamForBank}
+                  onRefresh={fetchOverview}
+                />
+              )}
+              {activeTab === 'teachers' && isAdmin && (
+                <TeachersPanel
+                  isDeveloper={isDeveloper}
+                  schoolAdmins={overview.schoolAdmins}
+                  teachers={overview.teachers}
+                  onRefresh={fetchOverview}
+                />
+              )}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </main>
+    </div>
+  );
+};

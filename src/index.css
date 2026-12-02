@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Google Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Google Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "Google Sans", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  :root {
+    --font-display: "Google Sans", system-ui, -apple-system, sans-serif;
+    --font-body: "Google Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "Google Sans", system-ui, -apple-system, sans-serif;
+    --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html {
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea,
+  code,
+  pre {
+    font-family: "Google Sans", system-ui, -apple-system, sans-serif;
+  }
+
+  body {
+    color: #0B1320;
+    background-color: #FBFBFD;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes portalShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.portal-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: #eef2f6;
+}
+
+.portal-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.72) 45%,
+    rgba(255, 255, 255, 0.9) 50%,
+    rgba(255, 255, 255, 0.72) 55%,
+    transparent 100%
+  );
+  animation: portalShimmer 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-shimmer::after {
+    animation: none;
+  }
+}
+
+.exam-protected {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.exam-protected input,
+.exam-protected textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+@media print {
+  .no-print-exam {
+    display: none !important;
+  }
+}

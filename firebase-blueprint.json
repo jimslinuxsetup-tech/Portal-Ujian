@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized developer super-admin account.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 120 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "addedAt"]
+    },
+    "SchoolAdminAccount": {
+      "title": "SchoolAdminAccount",
+      "description": "School TU (Tata Usaha) administrator account provisioned by the developer with username and password (no Google email required).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "generatedPassword": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "generatedPassword", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "TeacherAccount": {
+      "title": "TeacherAccount",
+      "description": "Proctor/teacher account provisioned by Admin TU or Developer with auto-generated username and password.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "generatedPassword": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "generatedPassword", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Master student record managed by school TU/admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nisn": { "type": "string", "minLength": 6, "maxLength": 15, "pattern": "^[0-9]+$" },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "ruang": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "jenisKelamin": { "type": "string", "enum": ["L", "P"] },
+        "kodeUnik": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "pin": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "lookupHash": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nisn", "nama", "kelas", "ruang", "jenisKelamin", "pin", "lookupHash", "createdAt", "updatedAt"]
+    },
+    "StudentLookup": {
+      "title": "StudentLookup",
+      "description": "Hash-keyed verification ticket (sha256(kodeUnik)) containing non-secret student card metadata for auto-fill.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nisn": { "type": "string", "minLength": 6, "maxLength": 15 },
+        "nama": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "ruang": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "jenisKelamin": { "type": "string", "enum": ["L", "P"] }
+      },
+      "required": ["studentId", "nisn", "nama", "kelas", "ruang", "jenisKelamin"]
+    },
+    "ExamSession": {
+      "title": "ExamSession",
+      "description": "Exam session schedule (Sesi 1, Sesi 2, Sesi Susulan) with time window and room allocation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "date": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "startTime": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "endTime": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "room": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 200 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "date", "startTime", "endTime", "room", "active", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Public exam metadata without answer keys or plaintext token.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subjectCode": { "type": "string", "maxLength": 20 },
+        "gradeLevel": { "type": "string", "enum": ["VII", "VIII", "IX", "SEMUA"] },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "sessionName": { "type": "string", "maxLength": 80 },
+        "sessionDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "room": { "type": "string", "maxLength": 60 },
+        "durationMinutes": { "type": "integer" },
+        "maxViolations": { "type": "integer" },
+        "showScoreToStudent": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "questionCount": { "type": "integer" },
+        "tokenHash": { "type": "string", "minLength": 32, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "subject", "gradeLevel", "durationMinutes", "maxViolations", "showScoreToStudent", "active", "questionCount", "tokenHash", "createdAt", "updatedAt"]
+    },
+    "ExamQuestion": {
+      "title": "ExamQuestion",
+      "description": "Public question prompt, optional image, and options without correct answer key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["PG", "ESAI"] },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "options": { "type": "array" },
+        "imageUrl": { "type": "string", "maxLength": 400000 },
+        "points": { "type": "integer" },
+        "order": { "type": "integer" }
+      },
+      "required": ["id", "type", "prompt", "options", "points", "order"]
+    },
+    "ExamSecretConfig": {
+      "title": "ExamSecretConfig",
+      "description": "Staff-only plaintext exam entry token.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "updatedAt"]
+    },
+    "ExamGradingKeys": {
+      "title": "ExamGradingKeys",
+      "description": "Server/post-submit grading answer keys and essay rubrics.",
+      "type": "object",
+      "properties": {
+        "answers": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["answers", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Student exam attempt, answers, anti-tab-switch violation logs, and scores.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "studentEmail": { "type": "string", "maxLength": 120 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "nisn": { "type": "string", "maxLength": 15 },
+        "studentNama": { "type": "string", "maxLength": 80 },
+        "studentKelas": { "type": "string", "maxLength": 20 },
+        "studentRuang": { "type": "string", "maxLength": 40 },
+        "examId": { "type": "string", "maxLength": 64 },
+        "examTitle": { "type": "string", "maxLength": 120 },
+        "examSubject": { "type": "string", "maxLength": 60 },
+        "hasEssay": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["BELUM_MULAI", "SEDANG_UJIAN", "TERKUNCI", "SELESAI"] },
+        "answers": { "type": "object" },
+        "flagged": { "type": "array" },
+        "essayScores": { "type": "object" },
+        "gradingStatus": { "type": "string", "enum": ["OTOMATIS", "MENUNGGU_KOREKSI", "SELESAI_DIKOREKSI"] },
+        "tabViolations": { "type": "integer" },
+        "maxViolations": { "type": "integer" },
+        "violationLogs": { "type": "array" },
+        "startedAt": { "type": "string" },
+        "submittedAt": { "type": "string" },
+        "score": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "studentId", "nisn", "studentNama", "studentKelas", "studentRuang", "examId", "examTitle", "examSubject", "hasEssay", "status", "answers", "flagged", "essayScores", "gradingStatus", "tabViolations", "maxViolations", "violationLogs", "totalQuestions", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Developer super-admin UIDs."
+    },
+    "/schoolAdmins/{adminUid}": {
+      "schema": { "$ref": "#/entities/SchoolAdminAccount" },
+      "description": "School TU administrator accounts managed by Developer."
+    },
+    "/teachers/{teacherUid}": {
+      "schema": { "$ref": "#/entities/TeacherAccount" },
+      "description": "Provisioned teacher accounts managed by Admin TU or Developer."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Staff-readable, TU-managed master student roster with unique access codes."
+    },
+    "/studentLookup/{lookupHash}": {
+      "schema": { "$ref": "#/entities/StudentLookup" },
+      "description": "Hash-addressed student verification lookup (no list access)."
+    },
+    "/examSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ExamSession" },
+      "description": "Exam session schedules managed by staff and readable when active."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Exam schedules and security configuration."
+    },
+    "/exams/{examId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/ExamQuestion" },
+      "description": "Exam questions without answer keys."
+    },
+    "/exams/{examId}/secrets/config": {
+      "schema": { "$ref": "#/entities/ExamSecretConfig" },
+      "description": "Staff-only plaintext entry token."
+    },
+    "/exams/{examId}/grading/keys": {
+      "schema": { "$ref": "#/entities/ExamGradingKeys" },
+      "description": "Answer keys readable by staff or student only after terminal SELESAI submission."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Student exam attempts, answers, and violation logs."
+    }
+  }
+}

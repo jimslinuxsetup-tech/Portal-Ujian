@@ -1,0 +1,2086 @@
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import {
+  OperationType,
+  auth,
+  db,
+  handleFirestoreError,
+  provisionTeacherAuthAccount,
+  sha256Hex,
+} from '../firebase';
+import type {
+  AdminOverviewPayload,
+  EssayGradeEntry,
+  ExamAdmin,
+  ExamAttempt,
+  ExamPublic,
+  ExamSession,
+  GradingStatus,
+  MonitorAttemptRow,
+  ParsedQuestionDraft,
+  QuestionAdmin,
+  QuestionPublic,
+  QuestionType,
+  SchoolAdminAccount,
+  StaffRole,
+  Student,
+  StudentExamPayload,
+  StudentPublic,
+  TeacherAccount,
+  ViolationType,
+} from '../types';
+import {
+  KURIKULUM_MERDEKA_SMP_SUBJECTS,
+  SESSION_PRESETS,
+} from '../constants/kurikulumMerdeka';
+
+export const ADMIN_BOOTSTRAP_EMAIL = 'jimslinuxsetup@gmail.com';
+export const ADMIN_BOOTSTRAP_EMAILS = [
+  'achmadjimly@gmail.com',
+  'jimslinuxsetup@gmail.com',
+];
+
+function tsToIso(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val) {
+    const fn = (val as { toDate?: () => Date }).toDate;
+    if (typeof fn === 'function') return fn().toISOString();
+  }
+  return null;
+}
+
+function generateId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+export function generateTokenCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  for (let i = 0; i < 6; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+export function extractGradePrefix(kelas: string): string {
+  const upper = kelas.trim().toUpperCase();
+  if (upper.startsWith('IX') || upper.startsWith('9')) return 'IX';
+  if (upper.startsWith('VIII') || upper.startsWith('8')) return 'VIII';
+  if (upper.startsWith('VII') || upper.startsWith('7')) return 'VII';
+  return upper;
+}
+
+export function generateStudentUniqueCode(kelas?: string): string {
+  const cleanGrade = extractGradePrefix(kelas || '').replace(/[^A-Z0-9]/g, '');
+  const prefix = cleanGrade && cleanGrade.length <= 4 ? `S${cleanGrade}` : 'SMP';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(5);
+  crypto.getRandomValues(bytes);
+  let rand = '';
+  for (let i = 0; i < 5; i++) {
+    rand += chars[bytes[i] % chars.length];
+  }
+  return `${prefix}${rand}`;
+}
+
+function generateStaffCredentials(
+  prefix: 'guru' | 'tu',
+  sequenceNum: number
+): {
+  username: string;
+  password: string;
+} {
+  const numStr = String(sequenceNum).padStart(2, '0');
+  const uChars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const pChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const uBytes = new Uint8Array(3);
+  const pBytes = new Uint8Array(8);
+  crypto.getRandomValues(uBytes);
+  crypto.getRandomValues(pBytes);
+  let suffix = '';
+  for (let i = 0; i < 3; i++) {
+    suffix += uChars[uBytes[i] % uChars.length];
+  }
+  let rawPwd = '';
+  for (let i = 0; i < 8; i++) {
+    rawPwd += pChars[pBytes[i] % pChars.length];
+  }
+  return {
+    username: `${prefix}-${numStr}-${suffix}`,
+    password: `${rawPwd.slice(0, 4)}-${rawPwd.slice(4)}`,
+  };
+}
+
+function mapSchoolAdminDoc(data: Record<string, unknown>, fallbackUid: string): SchoolAdminAccount {
+  return {
+    uid: String(data.uid ?? fallbackUid),
+    username: String(data.username ?? ''),
+    displayName: String(data.displayName ?? ''),
+    roleLabel: String(data.roleLabel ?? ''),
+    generatedPassword: String(data.generatedPassword ?? ''),
+    active: Boolean(data.active),
+    createdAt: tsToIso(data.createdAt),
+  };
+}
+
+function mapTeacherDoc(data: Record<string, unknown>, fallbackUid: string): TeacherAccount {
+  return {
+    uid: String(data.uid ?? fallbackUid),
+    username: String(data.username ?? ''),
+    displayName: String(data.displayName ?? ''),
+    subject: String(data.subject ?? ''),
+    generatedPassword: String(data.generatedPassword ?? ''),
+    active: Boolean(data.active),
+    createdAt: tsToIso(data.createdAt),
+  };
+}
+
+export async function resolveUserStaffStatus(
+  user: User | null
+): Promise<{
+  role: StaffRole;
+  schoolAdmin: SchoolAdminAccount | null;
+  teacher: TeacherAccount | null;
+}> {
+  if (!user) return { role: 'none', schoolAdmin: null, teacher: null };
+
+  if (user.emailVerified) {
+    if (user.email && ADMIN_BOOTSTRAP_EMAILS.includes(user.email)) {
+      return { role: 'developer', schoolAdmin: null, teacher: null };
+    }
+    try {
+      const snap = await getDoc(doc(db, 'admins', user.uid));
+      if (snap.exists()) {
+        return { role: 'developer', schoolAdmin: null, teacher: null };
+      }
+    } catch {
+      // continue to schoolAdmin / teacher check
+    }
+  }
+
+  if (!user.isAnonymous) {
+    try {
+      const schoolAdminSnap = await getDoc(doc(db, 'schoolAdmins', user.uid));
+      if (schoolAdminSnap.exists() && schoolAdminSnap.data().active === true) {
+        return {
+          role: 'school_admin',
+          schoolAdmin: mapSchoolAdminDoc(schoolAdminSnap.data(), user.uid),
+          teacher: null,
+        };
+      }
+    } catch {
+      // not a school admin
+    }
+
+    try {
+      const teacherSnap = await getDoc(doc(db, 'teachers', user.uid));
+      if (teacherSnap.exists() && teacherSnap.data().active === true) {
+        return {
+          role: 'teacher',
+          schoolAdmin: null,
+          teacher: mapTeacherDoc(teacherSnap.data(), user.uid),
+        };
+      }
+    } catch {
+      // not a teacher
+    }
+  }
+
+  return { role: 'none', schoolAdmin: null, teacher: null };
+}
+
+export async function checkIsAdminUser(user: User | null): Promise<boolean> {
+  const status = await resolveUserStaffStatus(user);
+  return status.role === 'developer' || status.role === 'school_admin';
+}
+
+// Seed initial SMP students & 3 exams (with PG + Essay) when Firestore is brand new
+export async function ensureSeedDataIfEmpty(): Promise<void> {
+  try {
+    const examsSnap = await getDocs(collection(db, 'exams'));
+    if (!examsSnap.empty) return;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'exams');
+  }
+
+  const seedStudents: Array<Omit<Student, 'id' | 'kodeUnik'> & { kodeUnik: string }> = [
+    { nisn: '0094812001', nama: 'Ahmad Fauzan Pratama', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A01', pin: 'SMP9A01' },
+    { nisn: '0094812002', nama: 'Siti Rahmawati', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'P', kodeUnik: 'SMP9A02', pin: 'SMP9A02' },
+    { nisn: '0094812003', nama: 'Budi Santoso', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A03', pin: 'SMP9A03' },
+    { nisn: '0094812004', nama: 'Dewi Lestari', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B01', pin: 'SMP9B01' },
+    { nisn: '0094812005', nama: 'Rizky Ramadhan', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'L', kodeUnik: 'SMP9B02', pin: 'SMP9B02' },
+    { nisn: '0094812006', nama: 'Nadia Putri Aulia', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B03', pin: 'SMP9B03' },
+    { nisn: '0103724011', nama: 'Fajar Nugroho', kelas: 'VIII A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP8A01', pin: 'SMP8A01' },
+    { nisn: '0115918022', nama: 'Intan Permata Sari', kelas: 'VII A', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP7A01', pin: 'SMP7A01' },
+  ];
+
+  const batch = writeBatch(db);
+  for (let i = 0; i < seedStudents.length; i++) {
+    const s = seedStudents[i];
+    const id = `stu-0${i + 1}`;
+    const lookupHash = await sha256Hex(s.kodeUnik.toUpperCase());
+    batch.set(doc(db, 'students', id), {
+      id,
+      ...s,
+      lookupHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'studentLookup', lookupHash), {
+      studentId: id,
+      nisn: s.nisn,
+      nama: s.nama,
+      kelas: s.kelas,
+      ruang: s.ruang,
+      jenisKelamin: s.jenisKelamin,
+    });
+  }
+
+  const seedExams: Array<{
+    id: string;
+    title: string;
+    subject: string;
+    gradeLevel: 'VII' | 'VIII' | 'IX' | 'SEMUA';
+    durationMinutes: number;
+    maxViolations: number;
+    showScoreToStudent: boolean;
+    token: string;
+    questions: QuestionAdmin[];
+  }> = [
+    {
+      id: 'exam-mtk-9',
+      title: 'Ujian Sekolah Matematika',
+      subject: 'Matematika',
+      gradeLevel: 'IX',
+      durationMinutes: 45,
+      maxViolations: 3,
+      showScoreToStudent: true,
+      token: 'MTK2026',
+      questions: [
+        { id: 'mtk-q1', type: 'PG', prompt: 'Hasil dari (-12) + 20 × 4 - (-6) : 3 adalah ....', options: ['70', '66', '34', '-26'], correctIndex: 0, points: 10 },
+        { id: 'mtk-q2', type: 'PG', prompt: 'Sebuah persegi panjang memiliki panjang (3x + 2) cm dan lebar (x + 4) cm. Jika kelilingnya 52 cm, maka luas persegi panjang tersebut adalah ....', options: ['144 cm²', '153 cm²', '160 cm²', '180 cm²'], correctIndex: 1, points: 10 },
+        { id: 'mtk-q3', type: 'PG', prompt: 'Perbandingan uang Andi dan Budi adalah 3 : 5. Jika selisih uang mereka Rp24.000,00, maka jumlah uang keduanya adalah ....', options: ['Rp72.000,00', 'Rp84.000,00', 'Rp96.000,00', 'Rp120.000,00'], correctIndex: 2, points: 10 },
+        { id: 'mtk-q4', type: 'PG', prompt: 'Sebuah tangga panjangnya 13 m disandarkan pada dinding vertikal. Jika jarak ujung bawah tangga ke dinding 5 m, tinggi dinding yang dicapai tangga adalah ....', options: ['8 meter', '10 meter', '12 meter', '14 meter'], correctIndex: 2, points: 10 },
+        { id: 'mtk-q5', type: 'PG', prompt: 'Gradien garis yang melalui titik A(2, -3) dan titik B(6, 5) adalah ....', options: ['-2', '-1/2', '1/2', '2'], correctIndex: 3, points: 10 },
+        { id: 'mtk-q6', type: 'PG', prompt: 'Sebuah tabung berjari-jari 7 cm dan tinggi 10 cm (π = 22/7). Volume tabung tersebut adalah ....', options: ['440 cm³', '770 cm³', '1.540 cm³', '3.080 cm³'], correctIndex: 2, points: 10 },
+        { id: 'mtk-q7', type: 'PG', prompt: 'Nilai ulangan Matematika 8 siswa adalah: 7, 8, 6, 9, 8, 7, 10, 9. Rata-rata nilai tersebut adalah ....', options: ['7,5', '8,0', '8,25', '8,5'], correctIndex: 1, points: 10 },
+        { id: 'mtk-q8', type: 'PG', prompt: 'Pada pelemparan sebuah dadu bermata enam satu kali, peluang muncul mata dadu bilangan prima adalah ....', options: ['1/6', '1/3', '1/2', '2/3'], correctIndex: 2, points: 10 },
+      ],
+    },
+    {
+      id: 'exam-bin-9',
+      title: 'Ujian Sekolah Bahasa Indonesia',
+      subject: 'Bahasa Indonesia',
+      gradeLevel: 'IX',
+      durationMinutes: 40,
+      maxViolations: 3,
+      showScoreToStudent: true,
+      token: 'BIN2026',
+      questions: [
+        { id: 'bin-q1', type: 'PG', prompt: 'Perbaikan kalimat efektif yang tepat untuk "Para siswa-siswa kelas IX diharapkan segera masuk" adalah ....', options: ['Menghilangkan kata "segera"', 'Menghilangkan kata "para" atau mengubah "siswa-siswa" menjadi "siswa"', 'Menambah kata "semuanya"', 'Mengubah kata "masuk"'], correctIndex: 1, points: 10 },
+        { id: 'bin-q2', type: 'PG', prompt: 'Teks yang bertujuan meyakinkan pembaca disertai alasan dan bukti logis disebut teks ....', options: ['Narasi', 'Deskripsi', 'Argumentasi', 'Prosedur'], correctIndex: 2, points: 10 },
+        { id: 'bin-q3', type: 'PG', prompt: '"Angin malam berbisik lirih membelai dedaunan." Kalimat tersebut bermajas ....', options: ['Hiperbola', 'Personifikasi', 'Metafora', 'Simile'], correctIndex: 1, points: 10 },
+        { id: 'bin-q4', type: 'PG', prompt: 'Penulisan kata baku yang tepat sesuai KBBI adalah ....', options: ['apotik, ijasah, aktifitas', 'apotek, ijazah, aktivitas', 'apotek, ijasah, aktifitas', 'apotik, ijazah, aktivitas'], correctIndex: 1, points: 10 },
+        { id: 'bin-q5', type: 'ESAI', prompt: 'Tuliskan satu paragraf singkat (3–4 kalimat) tentang manfaat gemar membaca bagi pelajar SMP dengan ejaan yang baku!', options: [], correctIndex: 0, essayRubric: 'Paragraf 3-4 kalimat koheren, tema manfaat membaca, ejaan & tanda baca tepat.', points: 20 },
+      ],
+    },
+    {
+      id: 'exam-ipa-all',
+      title: 'Ujian Simulasi IPA Terpadu',
+      subject: 'IPA Terpadu',
+      gradeLevel: 'SEMUA',
+      durationMinutes: 30,
+      maxViolations: 3,
+      showScoreToStudent: true,
+      token: 'IPA2026',
+      questions: [
+        { id: 'ipa-q1', type: 'PG', prompt: 'Sebuah benda bermassa 4 kg didorong gaya 20 N di atas lantai licin. Percepatan benda adalah ....', options: ['0,2 m/s²', '4 m/s²', '5 m/s²', '80 m/s²'], correctIndex: 2, points: 10 },
+        { id: 'ipa-q2', type: 'PG', prompt: 'Organel sel tumbuhan yang mengandung klorofil untuk fotosintesis adalah ....', options: ['Mitokondria', 'Kloroplas', 'Ribosom', 'Vakuola'], correctIndex: 1, points: 10 },
+        { id: 'ipa-q3', type: 'PG', prompt: 'Sebuah lampu berhambatan 12 Ohm dipasang pada tegangan 24 Volt. Kuat arusnya adalah ....', options: ['0,5 A', '2 A', '12 A', '288 A'], correctIndex: 1, points: 10 },
+        { id: 'ipa-q4', type: 'PG', prompt: 'Simbiosis antara anggrek yang menempel pada pohon mangga tanpa merugikannya disebut ....', options: ['Mutualisme', 'Komensalisme', 'Parasitisme', 'Amensalisme'], correctIndex: 1, points: 10 },
+        { id: 'ipa-q5', type: 'ESAI', prompt: 'Jelaskan mengapa kabel listrik di tepi jalan dipasang agak kendur pada siang hari!', options: [], correctIndex: 0, essayRubric: 'Agar saat malam/suhu dingin kabel tidak putus ketika mengalami penyusutan.', points: 20 },
+      ],
+    },
+  ];
+
+  for (const ex of seedExams) {
+    const tokenHash = await sha256Hex(`${ex.id}:${ex.token.toUpperCase()}`);
+    const defaultDate = new Date().toISOString().slice(0, 10);
+    batch.set(doc(db, 'exams', ex.id), {
+      id: ex.id,
+      title: ex.title,
+      subject: ex.subject,
+      subjectCode: ex.id.includes('mtk') ? 'MTK' : ex.id.includes('bin') ? 'BIN' : 'IPA',
+      gradeLevel: ex.gradeLevel,
+      sessionId: 'sesi-1',
+      sessionName: 'Sesi 1 (Pagi)',
+      sessionDate: defaultDate,
+      startTime: '07:30',
+      endTime: '09:00',
+      room: 'Lab Komputer 1 & 2',
+      durationMinutes: ex.durationMinutes,
+      maxViolations: ex.maxViolations,
+      showScoreToStudent: ex.showScoreToStudent,
+      active: true,
+      questionCount: ex.questions.length,
+      tokenHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'exams', ex.id, 'secrets', 'config'), {
+      token: ex.token,
+      updatedAt: serverTimestamp(),
+    });
+    const keysMap: Record<string, { type: QuestionType; correctIndex: number; essayRubric: string; points: number }> = {};
+    ex.questions.forEach((q, idx) => {
+      batch.set(doc(db, 'exams', ex.id, 'questions', q.id), {
+        id: q.id,
+        type: q.type,
+        prompt: q.prompt,
+        options: q.type === 'ESAI' ? [] : q.options,
+        points: q.points,
+        order: idx,
+      });
+      keysMap[q.id] = {
+        type: q.type,
+        correctIndex: q.correctIndex,
+        essayRubric: q.essayRubric ?? '',
+        points: q.points,
+      };
+    });
+    batch.set(doc(db, 'exams', ex.id, 'grading', 'keys'), {
+      answers: keysMap,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // Seed default exam sessions (Sesi 1 & Sesi 2)
+  const todayStr = new Date().toISOString().slice(0, 10);
+  SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
+    const sid = `sesi-${idx + 1}`;
+    batch.set(doc(db, 'examSessions', sid), {
+      id: sid,
+      name: preset.name,
+      date: todayStr,
+      startTime: preset.startTime,
+      endTime: preset.endTime,
+      room: preset.room,
+      notes: preset.notes,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'seed');
+  }
+}
+
+export async function ensureDefaultSessionsIfEmpty(): Promise<void> {
+  try {
+    const snap = await getDocs(collection(db, 'examSessions'));
+    if (!snap.empty) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const batch = writeBatch(db);
+    SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
+      const sid = `sesi-${idx + 1}`;
+      batch.set(doc(db, 'examSessions', sid), {
+        id: sid,
+        name: preset.name,
+        date: todayStr,
+        startTime: preset.startTime,
+        endTime: preset.endTime,
+        room: preset.room,
+        notes: preset.notes,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch {
+    // non-fatal if read/write fails
+  }
+}
+
+export async function fetchActivePublicExams(): Promise<ExamPublic[]> {
+  try {
+    const q = query(collection(db, 'exams'), where('active', '==', true));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: data.id,
+        title: data.title,
+        subject: data.subject,
+        subjectCode: typeof data.subjectCode === 'string' ? data.subjectCode : undefined,
+        gradeLevel: data.gradeLevel,
+        sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
+        sessionName: typeof data.sessionName === 'string' ? data.sessionName : undefined,
+        sessionDate: typeof data.sessionDate === 'string' ? data.sessionDate : undefined,
+        startTime: typeof data.startTime === 'string' ? data.startTime : undefined,
+        endTime: typeof data.endTime === 'string' ? data.endTime : undefined,
+        room: typeof data.room === 'string' ? data.room : undefined,
+        durationMinutes: data.durationMinutes,
+        maxViolations: data.maxViolations,
+        showScoreToStudent: data.showScoreToStudent,
+        active: Boolean(data.active),
+        questionCount: data.questionCount ?? 0,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'exams');
+  }
+}
+
+function mapAttemptDoc(data: Record<string, unknown>): ExamAttempt {
+  return {
+    id: String(data.id),
+    studentId: String(data.studentId),
+    nisn: String(data.nisn),
+    examId: String(data.examId),
+    status: (data.status as ExamAttempt['status']) ?? 'BELUM_MULAI',
+    answers: (data.answers as Record<string, number | string>) ?? {},
+    flagged: Array.isArray(data.flagged) ? (data.flagged as string[]) : [],
+    essayScores: (data.essayScores as Record<string, EssayGradeEntry>) ?? {},
+    gradingStatus: (data.gradingStatus as GradingStatus) ?? 'OTOMATIS',
+    tabViolations: Number(data.tabViolations ?? 0),
+    maxViolations: Number(data.maxViolations ?? 3),
+    violationLogs: Array.isArray(data.violationLogs)
+      ? (data.violationLogs as ExamAttempt['violationLogs'])
+      : [],
+    startedAt: tsToIso(data.startedAt),
+    submittedAt: tsToIso(data.submittedAt),
+    score: typeof data.score === 'number' ? data.score : null,
+    correctCount: typeof data.correctCount === 'number' ? data.correctCount : null,
+    totalQuestions: Number(data.totalQuestions ?? 0),
+  };
+}
+
+function computeRemainingSeconds(startedAtIso: string | null, durationMinutes: number): number {
+  const totalSec = durationMinutes * 60;
+  if (!startedAtIso) return totalSec;
+  const elapsed = Math.floor((Date.now() - Date.parse(startedAtIso)) / 1000);
+  return Math.max(0, totalSec - elapsed);
+}
+
+export async function lookupStudentByUniqueCode(
+  kodeUnik: string
+): Promise<StudentPublic | null> {
+  const cleanCode = kodeUnik.trim().toUpperCase();
+  if (cleanCode.length < 4) return null;
+  const lookupHash = await sha256Hex(cleanCode);
+  let lookupSnap;
+  try {
+    lookupSnap = await getDoc(doc(db, 'studentLookup', lookupHash));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `studentLookup/${lookupHash}`);
+  }
+  if (!lookupSnap.exists()) return null;
+  const stuData = lookupSnap.data();
+  return {
+    id: String(stuData.studentId),
+    nisn: String(stuData.nisn),
+    nama: String(stuData.nama),
+    kelas: String(stuData.kelas),
+    ruang: String(stuData.ruang),
+    jenisKelamin: stuData.jenisKelamin === 'P' ? 'P' : 'L',
+  };
+}
+
+export async function studentVerifyAndLoadExam(params: {
+  user: User;
+  kodeUnik: string;
+  examId: string;
+  token: string;
+}): Promise<StudentExamPayload> {
+  const cleanCode = params.kodeUnik.trim().toUpperCase();
+  const cleanToken = params.token.trim().toUpperCase();
+
+  // 1. Verify Student via sha256(kodeUnik) lookup ticket (zero PII listing)
+  const student = await lookupStudentByUniqueCode(cleanCode);
+  if (!student) {
+    throw new Error('Kode Unik siswa tidak ditemukan. Periksa kembali kartu ujian Anda.');
+  }
+
+  // 2. Fetch Exam metadata & verify token hash
+  let examSnap;
+  try {
+    examSnap = await getDoc(doc(db, 'exams', params.examId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `exams/${params.examId}`);
+  }
+  if (!examSnap.exists() || !examSnap.data().active) {
+    throw new Error('Ujian tidak ditemukan atau belum diaktifkan oleh guru.');
+  }
+  const exData = examSnap.data();
+
+  if (exData.gradeLevel !== 'SEMUA') {
+    const stuGrade = extractGradePrefix(student.kelas);
+    if (stuGrade !== exData.gradeLevel) {
+      throw new Error(
+        `Ujian ini khusus tingkat Kelas ${exData.gradeLevel}. Kelas kamu di Data Siswa: ${student.kelas}.`
+      );
+    }
+  }
+
+  const enteredTokenHash = await sha256Hex(`${params.examId}:${cleanToken}`);
+  if (enteredTokenHash !== exData.tokenHash) {
+    throw new Error('Token ujian tidak sesuai. Minta token yang benar kepada pengawas.');
+  }
+
+  // 3. Load Questions (public, no correct answers)
+  let qSnap;
+  try {
+    qSnap = await getDocs(
+      query(collection(db, 'exams', params.examId, 'questions'), orderBy('order', 'asc'))
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `exams/${params.examId}/questions`);
+  }
+  const questions: QuestionPublic[] = qSnap.docs.map((d) => {
+    const q = d.data();
+    const imgUrl = typeof q.imageUrl === 'string' && q.imageUrl.trim() ? q.imageUrl.trim() : undefined;
+    return {
+      id: q.id,
+      type: q.type === 'ESAI' ? 'ESAI' : 'PG',
+      prompt: q.prompt,
+      options: Array.isArray(q.options) ? q.options : [],
+      ...(imgUrl ? { imageUrl: imgUrl } : {}),
+      points: Number(q.points ?? 10),
+    };
+  });
+
+  const exam: ExamPublic = {
+    id: exData.id,
+    title: exData.title,
+    subject: exData.subject,
+    subjectCode: typeof exData.subjectCode === 'string' ? exData.subjectCode : undefined,
+    gradeLevel: exData.gradeLevel,
+    sessionId: typeof exData.sessionId === 'string' ? exData.sessionId : undefined,
+    sessionName: typeof exData.sessionName === 'string' ? exData.sessionName : undefined,
+    sessionDate: typeof exData.sessionDate === 'string' ? exData.sessionDate : undefined,
+    startTime: typeof exData.startTime === 'string' ? exData.startTime : undefined,
+    endTime: typeof exData.endTime === 'string' ? exData.endTime : undefined,
+    room: typeof exData.room === 'string' ? exData.room : undefined,
+    durationMinutes: Number(exData.durationMinutes),
+    maxViolations: Number(exData.maxViolations),
+    showScoreToStudent: Boolean(exData.showScoreToStudent),
+    active: Boolean(exData.active),
+    questionCount: questions.length,
+  };
+
+  // 4. Get or create deterministic attempt doc: ${uid}_${examId}
+  const attemptId = `${params.user.uid}_${exam.id}`;
+  const attemptRef = doc(db, 'attempts', attemptId);
+  let attSnap;
+  try {
+    attSnap = await getDoc(attemptRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `attempts/${attemptId}`);
+  }
+
+  const hasEssay = questions.some((q) => q.type === 'ESAI');
+
+  if (!attSnap.exists()) {
+    const initialDoc = {
+      id: attemptId,
+      uid: params.user.uid,
+      studentEmail: (params.user.email || '').slice(0, 120),
+      studentId: student.id,
+      nisn: student.nisn,
+      studentNama: student.nama,
+      studentKelas: student.kelas,
+      studentRuang: student.ruang,
+      examId: exam.id,
+      examTitle: exam.title,
+      examSubject: exam.subject,
+      hasEssay,
+      status: 'BELUM_MULAI',
+      answers: {},
+      flagged: [],
+      essayScores: {},
+      gradingStatus: hasEssay ? 'MENUNGGU_KOREKSI' : 'OTOMATIS',
+      tabViolations: 0,
+      maxViolations: exam.maxViolations,
+      violationLogs: [],
+      startedAt: null,
+      submittedAt: null,
+      score: null,
+      correctCount: null,
+      totalQuestions: questions.length,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(attemptRef, initialDoc);
+      attSnap = await getDoc(attemptRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `attempts/${attemptId}`);
+    }
+  }
+
+  const attempt = mapAttemptDoc(attSnap.data()!);
+  const remainingSeconds = computeRemainingSeconds(attempt.startedAt, exam.durationMinutes);
+
+  if (attempt.status === 'SELESAI' && !exam.showScoreToStudent) {
+    attempt.score = null;
+    attempt.correctCount = null;
+  }
+
+  return {
+    student,
+    exam,
+    questions,
+    attempt,
+    remainingSeconds,
+  };
+}
+
+export async function startStudentExamAttempt(
+  uid: string,
+  examId: string,
+  durationMinutes: number
+): Promise<{ attempt: ExamAttempt; remainingSeconds: number }> {
+  const attemptId = `${uid}_${examId}`;
+  const attemptRef = doc(db, 'attempts', attemptId);
+  try {
+    await updateDoc(attemptRef, {
+      status: 'SEDANG_UJIAN',
+      startedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const snap = await getDoc(attemptRef);
+    const attempt = mapAttemptDoc(snap.data()!);
+    return {
+      attempt,
+      remainingSeconds: computeRemainingSeconds(attempt.startedAt, durationMinutes),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attemptId}`);
+  }
+}
+
+export async function saveStudentAttemptAnswer(
+  uid: string,
+  examId: string,
+  answers: Record<string, number | string>,
+  flagged: string[]
+): Promise<void> {
+  const attemptId = `${uid}_${examId}`;
+  try {
+    await updateDoc(doc(db, 'attempts', attemptId), {
+      answers,
+      flagged,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attemptId}`);
+  }
+}
+
+export async function reportStudentAttemptViolation(
+  uid: string,
+  examId: string,
+  currentAttempt: ExamAttempt,
+  type: ViolationType,
+  detail: string
+): Promise<ExamAttempt> {
+  const attemptId = `${uid}_${examId}`;
+  const countsTowardLock =
+    type === 'TAB_SWITCH' || type === 'WINDOW_BLUR' || type === 'EXIT_FULLSCREEN';
+
+  const nextViolations = countsTowardLock
+    ? currentAttempt.tabViolations + 1
+    : currentAttempt.tabViolations;
+  const nextStatus =
+    nextViolations >= currentAttempt.maxViolations ? 'TERKUNCI' : 'SEDANG_UJIAN';
+
+  const nextLogs = [
+    ...currentAttempt.violationLogs.slice(-45),
+    {
+      id: generateId('vio'),
+      timestamp: new Date().toISOString(),
+      type,
+      detail: detail.slice(0, 200),
+    },
+  ];
+
+  try {
+    await updateDoc(doc(db, 'attempts', attemptId), {
+      tabViolations: nextViolations,
+      violationLogs: nextLogs,
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    const snap = await getDoc(doc(db, 'attempts', attemptId));
+    return mapAttemptDoc(snap.data()!);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attemptId}`);
+  }
+}
+
+export async function submitAndGradeAttempt(
+  uid: string,
+  exam: ExamPublic,
+  currentAnswers: Record<string, number | string>
+): Promise<ExamAttempt> {
+  const attemptId = `${uid}_${exam.id}`;
+  const attemptRef = doc(db, 'attempts', attemptId);
+
+  try {
+    // Step 1: Lock answers and transition atomically to SELESAI
+    await updateDoc(attemptRef, {
+      status: 'SELESAI',
+      submittedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    // Step 2: Now that attempt status == SELESAI, Firestore rules allow reading grading/keys
+    const keysSnap = await getDoc(doc(db, 'exams', exam.id, 'grading', 'keys'));
+    const keysMap = (keysSnap.data()?.answers ?? {}) as Record<
+      string,
+      { type: QuestionType; correctIndex: number; points: number }
+    >;
+
+    let pgCorrectCount = 0;
+    let earnedPoints = 0;
+    let totalMaxPoints = 0;
+    let hasEssay = false;
+
+    for (const [qId, meta] of Object.entries(keysMap)) {
+      const pts = Number(meta.points ?? (meta.type === 'ESAI' ? 20 : 10));
+      totalMaxPoints += pts;
+      if (meta.type === 'ESAI') {
+        hasEssay = true;
+      } else if (currentAnswers[qId] === meta.correctIndex) {
+        pgCorrectCount++;
+        earnedPoints += pts;
+      }
+    }
+
+    const score = totalMaxPoints > 0 ? Math.round((earnedPoints / totalMaxPoints) * 100) : 0;
+    const gradingStatus: GradingStatus = hasEssay ? 'MENUNGGU_KOREKSI' : 'OTOMATIS';
+
+    await updateDoc(attemptRef, {
+      score,
+      correctCount: pgCorrectCount,
+      gradingStatus,
+      updatedAt: serverTimestamp(),
+    });
+
+    const finalSnap = await getDoc(attemptRef);
+    const finalized = mapAttemptDoc(finalSnap.data()!);
+    if (!exam.showScoreToStudent) {
+      finalized.score = null;
+      finalized.correctCount = null;
+    }
+    return finalized;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attemptId}`);
+  }
+}
+
+export async function fetchStudentLatestAttempt(
+  uid: string,
+  exam: ExamPublic
+): Promise<{ attempt: ExamAttempt; remainingSeconds: number } | null> {
+  const attemptId = `${uid}_${exam.id}`;
+  try {
+    const snap = await getDoc(doc(db, 'attempts', attemptId));
+    if (!snap.exists()) return null;
+    const attempt = mapAttemptDoc(snap.data()!);
+    const remainingSeconds = computeRemainingSeconds(attempt.startedAt, exam.durationMinutes);
+    if (attempt.status === 'SELESAI' && !exam.showScoreToStudent) {
+      attempt.score = null;
+      attempt.correctCount = null;
+    }
+    return { attempt, remainingSeconds };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `attempts/${attemptId}`);
+  }
+}
+
+// ---------------- ADMIN REAL-TIME & CRUD ----------------
+
+export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Promise<AdminOverviewPayload> {
+  const isAdmin = role === 'developer' || role === 'school_admin';
+  const isDeveloper = role === 'developer';
+  try {
+    await ensureDefaultSessionsIfEmpty();
+    const [stuSnap, examSnap, sesSnap, attSnap, teacherSnap, schoolAdminSnap] = await Promise.all([
+      getDocs(collection(db, 'students')),
+      getDocs(collection(db, 'exams')),
+      getDocs(collection(db, 'examSessions')),
+      getDocs(collection(db, 'attempts')),
+      isAdmin ? getDocs(collection(db, 'teachers')) : Promise.resolve(null),
+      isDeveloper ? getDocs(collection(db, 'schoolAdmins')) : Promise.resolve(null),
+    ]);
+
+    const students: Student[] = stuSnap.docs
+      .map((d) => {
+        const s = d.data();
+        const code = String(s.kodeUnik ?? s.pin ?? '').toUpperCase();
+        return {
+          id: String(s.id ?? d.id),
+          nisn: String(s.nisn ?? ''),
+          nama: String(s.nama ?? ''),
+          kelas: String(s.kelas ?? ''),
+          ruang: String(s.ruang ?? ''),
+          jenisKelamin: (s.jenisKelamin === 'P' ? 'P' : 'L') as 'L' | 'P',
+          kodeUnik: code,
+          pin: code,
+        };
+      })
+      .sort((a, b) => a.kelas.localeCompare(b.kelas) || a.nama.localeCompare(b.nama));
+
+    const teachers: TeacherAccount[] = teacherSnap
+      ? teacherSnap.docs
+          .map((d) => mapTeacherDoc(d.data(), d.id))
+          .sort((a, b) => a.username.localeCompare(b.username))
+      : [];
+
+    const schoolAdmins: SchoolAdminAccount[] = schoolAdminSnap
+      ? schoolAdminSnap.docs
+          .map((d) => mapSchoolAdminDoc(d.data(), d.id))
+          .sort((a, b) => a.username.localeCompare(b.username))
+      : [];
+
+    const sessions: ExamSession[] = sesSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id),
+          name: String(data.name),
+          date: String(data.date),
+          startTime: String(data.startTime),
+          endTime: String(data.endTime),
+          room: String(data.room),
+          notes: typeof data.notes === 'string' ? data.notes : '',
+          active: Boolean(data.active),
+        };
+      })
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+    const exams: ExamAdmin[] = await Promise.all(
+      examSnap.docs.map(async (d) => {
+        const e = d.data();
+        const [qSnap, secSnap, keySnap] = await Promise.all([
+          getDocs(query(collection(db, 'exams', e.id, 'questions'), orderBy('order', 'asc'))),
+          getDoc(doc(db, 'exams', e.id, 'secrets', 'config')),
+          getDoc(doc(db, 'exams', e.id, 'grading', 'keys')),
+        ]);
+        const keysMap = (keySnap.data()?.answers ?? {}) as Record<
+          string,
+          { correctIndex?: number; essayRubric?: string; points?: number }
+        >;
+        const questions: QuestionAdmin[] = qSnap.docs.map((qd) => {
+          const q = qd.data();
+          const k = keysMap[q.id] ?? {};
+          const imgUrl =
+            typeof q.imageUrl === 'string' && q.imageUrl.trim() ? q.imageUrl.trim() : undefined;
+          return {
+            id: q.id,
+            type: q.type === 'ESAI' ? 'ESAI' : 'PG',
+            prompt: q.prompt,
+            options: Array.isArray(q.options) ? q.options : [],
+            ...(imgUrl ? { imageUrl: imgUrl } : {}),
+            points: Number(q.points ?? 10),
+            correctIndex: typeof k.correctIndex === 'number' ? k.correctIndex : 0,
+            essayRubric: typeof k.essayRubric === 'string' ? k.essayRubric : '',
+          };
+        });
+        return {
+          id: e.id,
+          title: e.title,
+          subject: e.subject,
+          subjectCode: typeof e.subjectCode === 'string' ? e.subjectCode : undefined,
+          gradeLevel: e.gradeLevel,
+          sessionId: typeof e.sessionId === 'string' ? e.sessionId : undefined,
+          sessionName: typeof e.sessionName === 'string' ? e.sessionName : undefined,
+          sessionDate: typeof e.sessionDate === 'string' ? e.sessionDate : undefined,
+          startTime: typeof e.startTime === 'string' ? e.startTime : undefined,
+          endTime: typeof e.endTime === 'string' ? e.endTime : undefined,
+          room: typeof e.room === 'string' ? e.room : undefined,
+          durationMinutes: Number(e.durationMinutes),
+          maxViolations: Number(e.maxViolations),
+          showScoreToStudent: Boolean(e.showScoreToStudent),
+          active: Boolean(e.active),
+          questionCount: questions.length,
+          token: secSnap.data()?.token ?? '------',
+          questions,
+        };
+      })
+    );
+
+    const attempts: MonitorAttemptRow[] = attSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        attempt: mapAttemptDoc(data),
+        student: {
+          id: String(data.studentId),
+          nisn: String(data.nisn),
+          nama: String(data.studentNama),
+          kelas: String(data.studentKelas),
+          ruang: String(data.studentRuang),
+          jenisKelamin: 'L',
+        },
+        examTitle: String(data.examTitle ?? ''),
+        examSubject: String(data.examSubject ?? ''),
+        hasEssay: Boolean(data.hasEssay),
+      };
+    });
+
+    return { students, exams, sessions, attempts, teachers, schoolAdmins };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admin-overview');
+  }
+}
+
+export function subscribeAttemptsRealtime(
+  onUpdate: (rows: MonitorAttemptRow[]) => void
+): () => void {
+  return onSnapshot(
+    collection(db, 'attempts'),
+    (snap) => {
+      const rows: MonitorAttemptRow[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          attempt: mapAttemptDoc(data),
+          student: {
+            id: String(data.studentId),
+            nisn: String(data.nisn),
+            nama: String(data.studentNama),
+            kelas: String(data.studentKelas),
+            ruang: String(data.studentRuang),
+            jenisKelamin: 'L',
+          },
+          examTitle: String(data.examTitle ?? ''),
+          examSubject: String(data.examSubject ?? ''),
+          hasEssay: Boolean(data.hasEssay),
+        };
+      });
+      onUpdate(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'attempts');
+    }
+  );
+}
+
+export async function adminCreateStudent(input: Omit<Student, 'id'>): Promise<void> {
+  const cleanNisn = input.nisn.trim();
+  if (!/^\d{6,15}$/.test(cleanNisn)) {
+    throw new Error('NISN harus berupa 6–15 digit angka.');
+  }
+  const existing = await getDocs(
+    query(collection(db, 'students'), where('nisn', '==', cleanNisn))
+  );
+  if (!existing.empty) {
+    throw new Error('NISN sudah terdaftar di Data Siswa.');
+  }
+
+  const rawCode = (input.kodeUnik || input.pin || '').trim().toUpperCase();
+  const cleanCode = rawCode.length >= 4 ? rawCode.slice(0, 24) : generateStudentUniqueCode(input.kelas);
+
+  const id = generateId('stu');
+  const lookupHash = await sha256Hex(cleanCode);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'students', id), {
+    id,
+    nisn: cleanNisn,
+    nama: input.nama.trim().slice(0, 80),
+    kelas: input.kelas.trim().slice(0, 20),
+    ruang: input.ruang.trim().slice(0, 40),
+    jenisKelamin: input.jenisKelamin === 'P' ? 'P' : 'L',
+    kodeUnik: cleanCode,
+    pin: cleanCode,
+    lookupHash,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'studentLookup', lookupHash), {
+    studentId: id,
+    nisn: cleanNisn,
+    nama: input.nama.trim().slice(0, 80),
+    kelas: input.kelas.trim().slice(0, 20),
+    ruang: input.ruang.trim().slice(0, 40),
+    jenisKelamin: input.jenisKelamin === 'P' ? 'P' : 'L',
+  });
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `students/${id}`);
+  }
+}
+
+export async function adminUpdateStudent(
+  student: Student,
+  patch: Partial<Omit<Student, 'id'>>
+): Promise<void> {
+  const nextNisn = (patch.nisn ?? student.nisn).trim();
+  const nextCode = (patch.kodeUnik ?? patch.pin ?? student.kodeUnik ?? student.pin)
+    .trim()
+    .toUpperCase();
+  const nextNama = (patch.nama ?? student.nama).trim().slice(0, 80);
+  const nextKelas = (patch.kelas ?? student.kelas).trim().slice(0, 20);
+  const nextRuang = (patch.ruang ?? student.ruang).trim().slice(0, 40);
+  const nextJK =
+    patch.jenisKelamin === 'P' ? 'P' : patch.jenisKelamin === 'L' ? 'L' : student.jenisKelamin;
+
+  if (!/^\d{6,15}$/.test(nextNisn)) {
+    throw new Error('NISN harus berupa 6–15 digit angka.');
+  }
+  if (nextCode.length < 4 || nextCode.length > 24) {
+    throw new Error('Kode Unik siswa harus 4–24 karakter.');
+  }
+  if (!nextNama) {
+    throw new Error('Nama siswa wajib diisi.');
+  }
+
+  const oldSnap = await getDoc(doc(db, 'students', student.id));
+  const oldHash = oldSnap.data()?.lookupHash as string | undefined;
+  const newHash = await sha256Hex(nextCode);
+
+  const batch = writeBatch(db);
+  if (oldHash && oldHash !== newHash) {
+    batch.delete(doc(db, 'studentLookup', oldHash));
+  }
+  batch.update(doc(db, 'students', student.id), {
+    nisn: nextNisn,
+    nama: nextNama,
+    kelas: nextKelas,
+    ruang: nextRuang,
+    jenisKelamin: nextJK,
+    kodeUnik: nextCode,
+    pin: nextCode,
+    lookupHash: newHash,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'studentLookup', newHash), {
+    studentId: student.id,
+    nisn: nextNisn,
+    nama: nextNama,
+    kelas: nextKelas,
+    ruang: nextRuang,
+    jenisKelamin: nextJK,
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `students/${student.id}`);
+  }
+}
+
+export async function adminDeleteStudent(studentId: string): Promise<void> {
+  try {
+    const snap = await getDoc(doc(db, 'students', studentId));
+    const oldHash = snap.data()?.lookupHash as string | undefined;
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'students', studentId));
+    if (oldHash) {
+      batch.delete(doc(db, 'studentLookup', oldHash));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `students/${studentId}`);
+  }
+}
+
+export async function adminImportStudentsBulk(
+  rows: Array<{
+    nisn: string;
+    nama: string;
+    kelas?: string;
+    ruang?: string;
+    jenisKelamin?: string;
+    kodeUnik?: string;
+    pin?: string;
+  }>
+): Promise<{ added: number; skipped: number }> {
+  const existingSnap = await getDocs(collection(db, 'students'));
+  const existingNisn = new Set(existingSnap.docs.map((d) => String(d.data().nisn)));
+  const existingCodes = new Set(
+    existingSnap.docs.map((d) => String(d.data().kodeUnik ?? d.data().pin ?? '').toUpperCase())
+  );
+
+  let added = 0;
+  let skipped = 0;
+  const batch = writeBatch(db);
+
+  for (const r of rows.slice(0, 150)) {
+    const cleanNisn = (r.nisn || '').trim();
+    const cleanNama = (r.nama || '').trim();
+    if (!/^\d{6,15}$/.test(cleanNisn) || !cleanNama || existingNisn.has(cleanNisn)) {
+      skipped++;
+      continue;
+    }
+    existingNisn.add(cleanNisn);
+    const id = generateId('stu');
+    const kelas = (r.kelas || 'IX A').trim().slice(0, 20);
+    const ruang = (r.ruang || 'Lab Komputer 1').trim().slice(0, 40);
+    const jk = r.jenisKelamin === 'P' ? 'P' : 'L';
+    let code = (r.kodeUnik || r.pin || '').trim().toUpperCase().slice(0, 24);
+    if (code.length < 4 || code === '123456' || existingCodes.has(code)) {
+      do {
+        code = generateStudentUniqueCode(kelas);
+      } while (existingCodes.has(code));
+    }
+    existingCodes.add(code);
+    const lookupHash = await sha256Hex(code);
+
+    batch.set(doc(db, 'students', id), {
+      id,
+      nisn: cleanNisn,
+      nama: cleanNama.slice(0, 80),
+      kelas,
+      ruang,
+      jenisKelamin: jk,
+      kodeUnik: code,
+      pin: code,
+      lookupHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'studentLookup', lookupHash), {
+      studentId: id,
+      nisn: cleanNisn,
+      nama: cleanNama.slice(0, 80),
+      kelas,
+      ruang,
+      jenisKelamin: jk,
+    });
+    added++;
+  }
+
+  try {
+    if (added > 0) await batch.commit();
+    return { added, skipped };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'students');
+  }
+}
+
+export async function adminSyncAllStudentUniqueCodes(students: Student[]): Promise<number> {
+  const usedCodes = new Set(
+    students
+      .map((s) => (s.kodeUnik || '').trim().toUpperCase())
+      .filter((c) => c.length >= 4 && c !== '123456')
+  );
+  let updated = 0;
+
+  for (const stu of students) {
+    const snap = await getDoc(doc(db, 'students', stu.id));
+    if (!snap.exists()) continue;
+    const data = snap.data();
+    let code = String(data.kodeUnik ?? '').trim().toUpperCase();
+    const needsNewCode = code.length < 4 || code === '123456';
+    if (needsNewCode) {
+      do {
+        code = generateStudentUniqueCode(stu.kelas);
+      } while (usedCodes.has(code));
+      usedCodes.add(code);
+    }
+    const targetHash = await sha256Hex(code);
+    const oldHash = typeof data.lookupHash === 'string' ? data.lookupHash : '';
+    const lookupSnap = await getDoc(doc(db, 'studentLookup', targetHash));
+
+    if (!needsNewCode && oldHash === targetHash && lookupSnap.exists()) {
+      continue;
+    }
+
+    const batch = writeBatch(db);
+    if (oldHash && oldHash !== targetHash) {
+      batch.delete(doc(db, 'studentLookup', oldHash));
+    }
+    batch.update(doc(db, 'students', stu.id), {
+      kodeUnik: code,
+      pin: code,
+      lookupHash: targetHash,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'studentLookup', targetHash), {
+      studentId: stu.id,
+      nisn: stu.nisn,
+      nama: stu.nama,
+      kelas: stu.kelas,
+      ruang: stu.ruang,
+      jenisKelamin: stu.jenisKelamin,
+    });
+    await batch.commit();
+    updated++;
+  }
+  return updated;
+}
+
+// ---------------- DEVELOPER: PROVISION SCHOOL TU ADMIN ACCOUNTS ----------------
+
+export async function developerGenerateSchoolAdmins(input: {
+  count: number;
+  displayNames?: string[];
+  roleLabel?: string;
+  existingCount?: number;
+}): Promise<SchoolAdminAccount[]> {
+  const devUid = auth.currentUser?.uid;
+  if (!devUid) {
+    throw new Error('Masuk sebagai Developer terlebih dahulu.');
+  }
+
+  const total = Math.min(10, Math.max(1, Math.round(input.count)));
+  const roleLabel = (input.roleLabel ?? 'Petugas TU Sekolah').trim().slice(0, 80);
+  const startIndex = (input.existingCount ?? 0) + 1;
+  const created: SchoolAdminAccount[] = [];
+
+  for (let i = 0; i < total; i++) {
+    const seq = startIndex + i;
+    const customName = input.displayNames?.[i]?.trim();
+    const displayName = (customName || `Admin TU ${String(seq).padStart(2, '0')}`).slice(0, 80);
+
+    let uid = '';
+    let creds = generateStaffCredentials('tu', seq);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        uid = await provisionTeacherAuthAccount(creds.username, creds.password);
+        break;
+      } catch (err) {
+        const code = (err as { code?: string })?.code ?? '';
+        if (code === 'auth/email-already-in-use') {
+          creds = generateStaffCredentials('tu', seq + attempt + 10);
+          continue;
+        }
+        if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+          throw new Error(
+            'Metode login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).'
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (!uid) {
+      throw new Error('Gagal membuat akun autentikasi Admin TU. Coba ulangi.');
+    }
+
+    const adminDoc = {
+      uid,
+      username: creds.username,
+      displayName,
+      roleLabel,
+      generatedPassword: creds.password,
+      active: true,
+      createdByUid: devUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'schoolAdmins', uid), adminDoc);
+      created.push({
+        uid,
+        username: creds.username,
+        displayName,
+        roleLabel,
+        generatedPassword: creds.password,
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `schoolAdmins/${uid}`);
+    }
+  }
+
+  return created;
+}
+
+export async function developerToggleSchoolAdminActive(
+  adminAcc: SchoolAdminAccount
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'schoolAdmins', adminAcc.uid), {
+      active: !adminAcc.active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `schoolAdmins/${adminAcc.uid}`);
+  }
+}
+
+export async function developerDeleteSchoolAdmin(adminUid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'schoolAdmins', adminUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `schoolAdmins/${adminUid}`);
+  }
+}
+
+// ---------------- ADMIN TU / DEVELOPER: PROVISION TEACHER ACCOUNTS ----------------
+
+export async function adminGenerateTeachers(input: {
+  count: number;
+  displayNames?: string[];
+  subject?: string;
+  existingCount?: number;
+}): Promise<TeacherAccount[]> {
+  const adminUid = auth.currentUser?.uid;
+  if (!adminUid) {
+    throw new Error('Masuk sebagai Admin TU atau Developer terlebih dahulu.');
+  }
+
+  const total = Math.min(25, Math.max(1, Math.round(input.count)));
+  const subject = (input.subject ?? '').trim().slice(0, 80);
+  const startIndex = (input.existingCount ?? 0) + 1;
+  const created: TeacherAccount[] = [];
+
+  for (let i = 0; i < total; i++) {
+    const seq = startIndex + i;
+    const customName = input.displayNames?.[i]?.trim();
+    const displayName = (customName || `Guru Pengampu ${String(seq).padStart(2, '0')}`).slice(0, 80);
+
+    let uid = '';
+    let creds = generateStaffCredentials('guru', seq);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        uid = await provisionTeacherAuthAccount(creds.username, creds.password);
+        break;
+      } catch (err) {
+        const code = (err as { code?: string })?.code ?? '';
+        if (code === 'auth/email-already-in-use') {
+          creds = generateStaffCredentials('guru', seq + attempt + 10);
+          continue;
+        }
+        if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+          throw new Error(
+            'Metode login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).'
+          );
+        }
+        throw err;
+      }
+    }
+
+    if (!uid) {
+      throw new Error('Gagal membuat akun autentikasi guru. Coba ulangi.');
+    }
+
+    const teacherDoc = {
+      uid,
+      username: creds.username,
+      displayName,
+      subject,
+      generatedPassword: creds.password,
+      active: true,
+      createdByUid: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'teachers', uid), teacherDoc);
+      created.push({
+        uid,
+        username: creds.username,
+        displayName,
+        subject,
+        generatedPassword: creds.password,
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `teachers/${uid}`);
+    }
+  }
+
+  return created;
+}
+
+export async function adminToggleTeacherActive(teacher: TeacherAccount): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'teachers', teacher.uid), {
+      active: !teacher.active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `teachers/${teacher.uid}`);
+  }
+}
+
+export async function adminDeleteTeacher(teacherUid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'teachers', teacherUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `teachers/${teacherUid}`);
+  }
+}
+
+export async function adminCreateSession(input: {
+  name: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  room: string;
+  notes?: string;
+  active?: boolean;
+}): Promise<string> {
+  const id = generateId('sesi');
+  try {
+    await setDoc(doc(db, 'examSessions', id), {
+      id,
+      name: input.name.trim().slice(0, 80),
+      date: input.date.trim().slice(0, 20),
+      startTime: input.startTime.trim().slice(0, 10),
+      endTime: input.endTime.trim().slice(0, 10),
+      room: input.room.trim().slice(0, 60) || 'Semua Ruang',
+      notes: (input.notes ?? '').trim().slice(0, 200),
+      active: input.active ?? true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `examSessions/${id}`);
+  }
+}
+
+export async function adminUpdateSession(
+  session: ExamSession,
+  patch: Partial<Omit<ExamSession, 'id'>>
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'examSessions', session.id), {
+      name: (patch.name ?? session.name).trim().slice(0, 80),
+      date: (patch.date ?? session.date).trim().slice(0, 20),
+      startTime: (patch.startTime ?? session.startTime).trim().slice(0, 10),
+      endTime: (patch.endTime ?? session.endTime).trim().slice(0, 10),
+      room: (patch.room ?? session.room).trim().slice(0, 60) || 'Semua Ruang',
+      notes: (patch.notes ?? session.notes ?? '').trim().slice(0, 200),
+      active: typeof patch.active === 'boolean' ? patch.active : session.active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `examSessions/${session.id}`);
+  }
+}
+
+export async function adminDeleteSession(sessionId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'examSessions', sessionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `examSessions/${sessionId}`);
+  }
+}
+
+function buildOptionalExamFields(input: {
+  subjectCode?: string;
+  sessionId?: string;
+  sessionName?: string;
+  sessionDate?: string;
+  startTime?: string;
+  endTime?: string;
+  room?: string;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (input.subjectCode?.trim()) out.subjectCode = input.subjectCode.trim().slice(0, 20);
+  if (input.sessionId?.trim()) out.sessionId = input.sessionId.trim().slice(0, 64);
+  if (input.sessionName?.trim()) out.sessionName = input.sessionName.trim().slice(0, 80);
+  if (input.sessionDate?.trim()) out.sessionDate = input.sessionDate.trim().slice(0, 20);
+  if (input.startTime?.trim()) out.startTime = input.startTime.trim().slice(0, 10);
+  if (input.endTime?.trim()) out.endTime = input.endTime.trim().slice(0, 10);
+  if (input.room?.trim()) out.room = input.room.trim().slice(0, 60);
+  return out;
+}
+
+export async function adminCreateExam(input: {
+  title: string;
+  subject: string;
+  subjectCode?: string;
+  gradeLevel: 'VII' | 'VIII' | 'IX' | 'SEMUA';
+  sessionId?: string;
+  sessionName?: string;
+  sessionDate?: string;
+  startTime?: string;
+  endTime?: string;
+  room?: string;
+  durationMinutes: number;
+  maxViolations: number;
+  showScoreToStudent: boolean;
+}): Promise<string> {
+  const id = generateId('exam');
+  const token = generateTokenCode();
+  const tokenHash = await sha256Hex(`${id}:${token}`);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'exams', id), {
+    id,
+    title: input.title.trim().slice(0, 120),
+    subject: input.subject.trim().slice(0, 80),
+    ...buildOptionalExamFields(input),
+    gradeLevel: input.gradeLevel,
+    durationMinutes: Math.min(180, Math.max(5, Math.round(Number(input.durationMinutes) || 45))),
+    maxViolations: Math.min(10, Math.max(1, Math.round(Number(input.maxViolations) || 3))),
+    showScoreToStudent: Boolean(input.showScoreToStudent),
+    active: true,
+    questionCount: 0,
+    tokenHash,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'exams', id, 'secrets', 'config'), {
+    token,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'exams', id, 'grading', 'keys'), {
+    answers: {},
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `exams/${id}`);
+  }
+}
+
+export async function adminCreateKurikulumMerdekaBatch(params: {
+  subjectCodes: string[];
+  existingExams: ExamAdmin[];
+  gradeLevel: 'VII' | 'VIII' | 'IX' | 'SEMUA';
+  titlePrefix: string;
+  sessionId?: string;
+  sessionName?: string;
+  sessionDate?: string;
+  startTime?: string;
+  endTime?: string;
+  room?: string;
+  maxViolations: number;
+  showScoreToStudent: boolean;
+  skipExisting?: boolean;
+}): Promise<{ created: number; skipped: number }> {
+  const selectedSubjects = KURIKULUM_MERDEKA_SMP_SUBJECTS.filter((s) =>
+    params.subjectCodes.includes(s.code)
+  );
+  if (selectedSubjects.length === 0) return { created: 0, skipped: 0 };
+
+  const batch = writeBatch(db);
+  let created = 0;
+  let skipped = 0;
+  const prefix = params.titlePrefix.trim() || 'Ujian Sekolah';
+  const targetSession = (params.sessionName || '').trim().toLowerCase();
+
+  for (const subj of selectedSubjects) {
+    if (params.skipExisting !== false) {
+      const exists = params.existingExams.some((ex) => {
+        const sameSubj =
+          ex.subject.trim().toLowerCase() === subj.name.toLowerCase() ||
+          ex.subjectCode === subj.code;
+        const sameGrade = ex.gradeLevel === params.gradeLevel;
+        const sameSession =
+          !targetSession ||
+          (ex.sessionName || '').trim().toLowerCase() === targetSession;
+        return sameSubj && sameGrade && sameSession;
+      });
+      if (exists) {
+        skipped++;
+        continue;
+      }
+    }
+
+    const id = generateId(`km-${subj.code.toLowerCase()}`);
+    const token = generateTokenCode();
+    const tokenHash = await sha256Hex(`${id}:${token}`);
+    const title = `${prefix} ${subj.shortName}`.slice(0, 120);
+
+    batch.set(doc(db, 'exams', id), {
+      id,
+      title,
+      subject: subj.name.slice(0, 80),
+      ...buildOptionalExamFields({
+        subjectCode: subj.code,
+        sessionId: params.sessionId,
+        sessionName: params.sessionName,
+        sessionDate: params.sessionDate,
+        startTime: params.startTime,
+        endTime: params.endTime,
+        room: params.room,
+      }),
+      gradeLevel: params.gradeLevel,
+      durationMinutes: Math.round(subj.defaultDuration),
+      maxViolations: Math.min(10, Math.max(1, Math.round(Number(params.maxViolations) || 3))),
+      showScoreToStudent: Boolean(params.showScoreToStudent),
+      active: true,
+      questionCount: 0,
+      tokenHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'exams', id, 'secrets', 'config'), {
+      token,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'exams', id, 'grading', 'keys'), {
+      answers: {},
+      updatedAt: serverTimestamp(),
+    });
+    created++;
+  }
+
+  try {
+    if (created > 0) await batch.commit();
+    return { created, skipped };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'exams-kurikulum-merdeka-batch');
+  }
+}
+
+export async function adminDuplicateExamToSession(
+  sourceExam: ExamAdmin,
+  sessionInput: {
+    title?: string;
+    gradeLevel?: 'VII' | 'VIII' | 'IX' | 'SEMUA';
+    sessionId?: string;
+    sessionName: string;
+    sessionDate?: string;
+    startTime?: string;
+    endTime?: string;
+    room?: string;
+    durationMinutes?: number;
+  }
+): Promise<string> {
+  const id = generateId('exam');
+  const token = generateTokenCode();
+  const tokenHash = await sha256Hex(`${id}:${token}`);
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'exams', id), {
+    id,
+    title: (sessionInput.title || sourceExam.title).trim().slice(0, 120),
+    subject: sourceExam.subject.trim().slice(0, 80),
+    ...buildOptionalExamFields({
+      subjectCode: sourceExam.subjectCode,
+      sessionId: sessionInput.sessionId,
+      sessionName: sessionInput.sessionName,
+      sessionDate: sessionInput.sessionDate,
+      startTime: sessionInput.startTime,
+      endTime: sessionInput.endTime,
+      room: sessionInput.room,
+    }),
+    gradeLevel: sessionInput.gradeLevel ?? sourceExam.gradeLevel,
+    durationMinutes: Math.min(
+      180,
+      Math.max(5, Math.round(Number(sessionInput.durationMinutes ?? sourceExam.durationMinutes) || 45))
+    ),
+    maxViolations: Math.min(10, Math.max(1, Math.round(Number(sourceExam.maxViolations) || 3))),
+    showScoreToStudent: sourceExam.showScoreToStudent,
+    active: true,
+    questionCount: sourceExam.questions.length,
+    tokenHash,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'exams', id, 'secrets', 'config'), {
+    token,
+    updatedAt: serverTimestamp(),
+  });
+
+  const keysMap: Record<
+    string,
+    { type: QuestionType; correctIndex: number; essayRubric: string; points: number }
+  > = {};
+  const questionPayloads = sourceExam.questions.map((q, idx) => {
+    const newQId = generateId('q');
+    const cleanImg =
+      typeof q.imageUrl === 'string' && q.imageUrl.trim() && q.imageUrl.trim().length <= 400000
+        ? q.imageUrl.trim()
+        : undefined;
+    keysMap[newQId] = {
+      type: q.type,
+      correctIndex: q.correctIndex,
+      essayRubric: q.essayRubric ?? '',
+      points: Math.min(100, Math.max(1, Math.round(Number(q.points) || (q.type === 'ESAI' ? 20 : 10)))),
+    };
+    return {
+      newQId,
+      docData: {
+        id: newQId,
+        type: q.type,
+        prompt: q.prompt,
+        options: q.type === 'ESAI' ? [] : q.options,
+        ...(cleanImg ? { imageUrl: cleanImg } : {}),
+        points: keysMap[newQId].points,
+        order: idx,
+      },
+    };
+  });
+
+  // Commit exam + secrets + grading keys + first batch of questions atomically
+  const FIRST_CHUNK = 12;
+  questionPayloads.slice(0, FIRST_CHUNK).forEach(({ newQId, docData }) => {
+    batch.set(doc(db, 'exams', id, 'questions', newQId), docData);
+  });
+  batch.set(doc(db, 'exams', id, 'grading', 'keys'), {
+    answers: keysMap,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    for (let i = FIRST_CHUNK; i < questionPayloads.length; i += 15) {
+      const chunkBatch = writeBatch(db);
+      questionPayloads.slice(i, i + 15).forEach(({ newQId, docData }) => {
+        chunkBatch.set(doc(db, 'exams', id, 'questions', newQId), docData);
+      });
+      await chunkBatch.commit();
+    }
+    return id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `exams/${id}`);
+  }
+}
+
+export async function adminUpdateExam(
+  exam: ExamAdmin,
+  patch: Partial<ExamAdmin> & { rotateToken?: boolean }
+): Promise<void> {
+  const nextToken = patch.rotateToken ? generateTokenCode() : exam.token;
+  const tokenHash = await sha256Hex(`${exam.id}:${nextToken.toUpperCase()}`);
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'exams', exam.id), {
+    title: (patch.title ?? exam.title).trim().slice(0, 120),
+    subject: (patch.subject ?? exam.subject).trim().slice(0, 80),
+    ...buildOptionalExamFields({
+      subjectCode: patch.subjectCode !== undefined ? patch.subjectCode : exam.subjectCode,
+      sessionId: patch.sessionId !== undefined ? patch.sessionId : exam.sessionId,
+      sessionName: patch.sessionName !== undefined ? patch.sessionName : exam.sessionName,
+      sessionDate: patch.sessionDate !== undefined ? patch.sessionDate : exam.sessionDate,
+      startTime: patch.startTime !== undefined ? patch.startTime : exam.startTime,
+      endTime: patch.endTime !== undefined ? patch.endTime : exam.endTime,
+      room: patch.room !== undefined ? patch.room : exam.room,
+    }),
+    gradeLevel: patch.gradeLevel ?? exam.gradeLevel,
+    durationMinutes: Math.min(
+      180,
+      Math.max(5, Math.round(Number(patch.durationMinutes ?? exam.durationMinutes) || 45))
+    ),
+    maxViolations: Math.min(
+      10,
+      Math.max(1, Math.round(Number(patch.maxViolations ?? exam.maxViolations) || 3))
+    ),
+    showScoreToStudent:
+      typeof patch.showScoreToStudent === 'boolean'
+        ? patch.showScoreToStudent
+        : exam.showScoreToStudent,
+    active: typeof patch.active === 'boolean' ? patch.active : exam.active,
+    questionCount: exam.questions.length,
+    tokenHash,
+    updatedAt: serverTimestamp(),
+  });
+  if (patch.rotateToken) {
+    batch.set(doc(db, 'exams', exam.id, 'secrets', 'config'), {
+      token: nextToken,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `exams/${exam.id}`);
+  }
+}
+
+export async function adminDeleteExam(examId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'exams', examId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `exams/${examId}`);
+  }
+}
+
+export async function adminSaveQuestion(
+  exam: ExamAdmin,
+  questionId: string | null,
+  input: {
+    type: QuestionType;
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    essayRubric?: string;
+    points?: number;
+    imageUrl?: string;
+  }
+): Promise<void> {
+  const qId = questionId || generateId('q');
+  const qType: QuestionType = input.type === 'ESAI' ? 'ESAI' : 'PG';
+  const points = Math.min(100, Math.max(1, Math.round(Number(input.points) || (qType === 'ESAI' ? 20 : 10))));
+  const order = questionId
+    ? Math.max(0, exam.questions.findIndex((q) => q.id === questionId))
+    : exam.questions.length;
+  const cleanImg =
+    typeof input.imageUrl === 'string' && input.imageUrl.trim() ? input.imageUrl.trim() : undefined;
+
+  if (cleanImg) {
+    if (cleanImg.length > 400000) {
+      throw new Error('Ukuran gambar terlalu besar untuk disimpan. Pilih gambar yang lebih kecil.');
+    }
+    const validFormat =
+      /^https:\/\/[^\s]+$/i.test(cleanImg) ||
+      /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(cleanImg);
+    if (!validFormat) {
+      throw new Error('URL atau format gambar tidak valid. Gunakan https:// atau unggah PNG/JPG/WebP/GIF.');
+    }
+  }
+
+  const keySnap = await getDoc(doc(db, 'exams', exam.id, 'grading', 'keys'));
+  const currentKeys = { ...(keySnap.data()?.answers ?? {}) } as Record<string, unknown>;
+  currentKeys[qId] = {
+    type: qType,
+    correctIndex: qType === 'ESAI' ? 0 : input.correctIndex,
+    essayRubric: qType === 'ESAI' ? (input.essayRubric ?? '').trim().slice(0, 1000) : '',
+    points,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'exams', exam.id, 'questions', qId), {
+    id: qId,
+    type: qType,
+    prompt: input.prompt.trim().slice(0, 2000),
+    options: qType === 'ESAI' ? [] : input.options.map((o) => o.trim().slice(0, 400)),
+    ...(cleanImg ? { imageUrl: cleanImg } : {}),
+    points,
+    order,
+  });
+  batch.set(doc(db, 'exams', exam.id, 'grading', 'keys'), {
+    answers: currentKeys,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'exams', exam.id), {
+    questionCount: questionId ? exam.questions.length : exam.questions.length + 1,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `exams/${exam.id}/questions/${qId}`);
+  }
+}
+
+export async function adminDeleteQuestion(exam: ExamAdmin, qId: string): Promise<void> {
+  const keySnap = await getDoc(doc(db, 'exams', exam.id, 'grading', 'keys'));
+  const currentKeys = { ...(keySnap.data()?.answers ?? {}) } as Record<string, unknown>;
+  delete currentKeys[qId];
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'exams', exam.id, 'questions', qId));
+  batch.set(doc(db, 'exams', exam.id, 'grading', 'keys'), {
+    answers: currentKeys,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'exams', exam.id), {
+    questionCount: Math.max(0, exam.questions.length - 1),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `exams/${exam.id}/questions/${qId}`);
+  }
+}
+
+export async function adminImportQuestions(
+  exam: ExamAdmin,
+  drafts: ParsedQuestionDraft[]
+): Promise<number> {
+  const keySnap = await getDoc(doc(db, 'exams', exam.id, 'grading', 'keys'));
+  const currentKeys = { ...(keySnap.data()?.answers ?? {}) } as Record<string, unknown>;
+
+  let order = exam.questions.length;
+  const items: Array<{ qId: string; docData: Record<string, unknown> }> = [];
+
+  for (const d of drafts.slice(0, 150)) {
+    if (!d.prompt.trim()) continue;
+    const qId = generateId('q');
+    const qType: QuestionType = d.type === 'ESAI' ? 'ESAI' : 'PG';
+    const points = Math.min(100, Math.max(1, Math.round(Number(d.points) || (qType === 'ESAI' ? 20 : 10))));
+    const rawImg = typeof d.imageUrl === 'string' ? d.imageUrl.trim() : '';
+    const validImg =
+      rawImg &&
+      rawImg.length <= 400000 &&
+      (/^https:\/\/[^\s]+$/i.test(rawImg) ||
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(rawImg))
+        ? rawImg
+        : undefined;
+
+    items.push({
+      qId,
+      docData: {
+        id: qId,
+        type: qType,
+        prompt: d.prompt.trim().slice(0, 2000),
+        options: qType === 'ESAI' ? [] : d.options.map((o) => o.trim().slice(0, 400)),
+        ...(validImg ? { imageUrl: validImg } : {}),
+        points,
+        order: order++,
+      },
+    });
+    currentKeys[qId] = {
+      type: qType,
+      correctIndex: qType === 'ESAI' ? 0 : d.correctIndex,
+      essayRubric: qType === 'ESAI' ? (d.essayRubric ?? '').trim().slice(0, 1000) : '',
+      points,
+    };
+  }
+
+  if (items.length === 0) return 0;
+
+  try {
+    // Commit in chunks of 12 to stay comfortably below Firestore's 10MB batch limit when images are present
+    const CHUNK_SIZE = 12;
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const slice = items.slice(i, i + CHUNK_SIZE);
+      for (const item of slice) {
+        batch.set(doc(db, 'exams', exam.id, 'questions', item.qId), item.docData);
+      }
+      const isLastChunk = i + CHUNK_SIZE >= items.length;
+      if (isLastChunk) {
+        batch.set(doc(db, 'exams', exam.id, 'grading', 'keys'), {
+          answers: currentKeys,
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'exams', exam.id), {
+          questionCount: exam.questions.length + items.length,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return items.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `exams/${exam.id}/questions`);
+  }
+}
+
+export async function adminAttemptAction(
+  attempt: ExamAttempt,
+  exam: ExamAdmin,
+  action: 'unlock' | 'reset' | 'force_submit'
+): Promise<void> {
+  const attemptRef = doc(db, 'attempts', attempt.id);
+  try {
+    if (action === 'reset') {
+      await deleteDoc(attemptRef);
+      return;
+    }
+    if (action === 'unlock') {
+      await updateDoc(attemptRef, {
+        status: 'SEDANG_UJIAN',
+        maxViolations: Math.max(exam.maxViolations, attempt.tabViolations + 2),
+        violationLogs: [
+          ...attempt.violationLogs.slice(-45),
+          {
+            id: generateId('vio'),
+            timestamp: new Date().toISOString(),
+            type: 'TAB_SWITCH',
+            detail: 'Pengawas membuka kunci ujian siswa',
+          },
+        ],
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+    if (action === 'force_submit') {
+      let pgCorrect = 0;
+      let earned = 0;
+      let totalMax = 0;
+      let hasEssay = false;
+      for (const q of exam.questions) {
+        const pts = q.points || (q.type === 'ESAI' ? 20 : 10);
+        totalMax += pts;
+        if (q.type === 'ESAI') {
+          hasEssay = true;
+          const g = attempt.essayScores?.[q.id];
+          if (g) earned += Math.min(pts, Math.max(0, g.score));
+        } else if (attempt.answers[q.id] === q.correctIndex) {
+          pgCorrect++;
+          earned += pts;
+        }
+      }
+      const score = totalMax > 0 ? Math.round((earned / totalMax) * 100) : 0;
+      await updateDoc(attemptRef, {
+        status: 'SELESAI',
+        submittedAt: serverTimestamp(),
+        score,
+        correctCount: pgCorrect,
+        gradingStatus: hasEssay ? 'MENUNGGU_KOREKSI' : 'OTOMATIS',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attempt.id}`);
+  }
+}
+
+export async function adminGradeAttemptEssays(
+  attempt: ExamAttempt,
+  exam: ExamAdmin,
+  grades: Record<string, { score: number; feedback: string }>
+): Promise<void> {
+  let pgCorrect = 0;
+  let earned = 0;
+  let totalMax = 0;
+  const nextEssayScores: Record<string, EssayGradeEntry> = { ...attempt.essayScores };
+
+  for (const q of exam.questions) {
+    const pts = q.points || (q.type === 'ESAI' ? 20 : 10);
+    totalMax += pts;
+    if (q.type === 'ESAI') {
+      const entry = grades[q.id];
+      const val = entry ? Math.min(pts, Math.max(0, Math.round(entry.score))) : 0;
+      nextEssayScores[q.id] = {
+        score: val,
+        feedback: entry?.feedback?.trim().slice(0, 500) ?? '',
+      };
+      earned += val;
+    } else if (attempt.answers[q.id] === q.correctIndex) {
+      pgCorrect++;
+      earned += pts;
+    }
+  }
+
+  const score = totalMax > 0 ? Math.round((earned / totalMax) * 100) : 0;
+
+  try {
+    await updateDoc(doc(db, 'attempts', attempt.id), {
+      essayScores: nextEssayScores,
+      score,
+      correctCount: pgCorrect,
+      gradingStatus: 'SELESAI_DIKOREKSI',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `attempts/${attempt.id}`);
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix UjianSMP — Portal Ujian Sekolah",
+  "description": "Aplikasi ujian sekolah SMP berbasis web dengan sistem pengamanan anti-pindah tab dan integrasi data siswa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
