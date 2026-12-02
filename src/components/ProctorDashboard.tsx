@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -7,15 +7,21 @@ import {
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   ArrowLeft,
+  Database,
   KeyRound,
   LogOut,
   ShieldAlert,
   Sparkles,
+  Trash2,
   UserCheck,
 } from 'lucide-react';
 import { auth, googleProvider, teacherUsernameToEmail } from '../firebase';
 import {
-  ensureSeedDataIfEmpty,
+  SEED_EXAM_IDS,
+  SEED_SESSION_IDS,
+  SEED_STUDENT_IDS,
+  developerPurgeSeedData,
+  developerSeedDemoData,
   loadAdminOverviewOnce,
   subscribeAttemptsRealtime,
 } from '../services/examFirestore';
@@ -38,8 +44,6 @@ interface ProctorDashboardProps {
   staffRole: StaffRole;
   schoolAdminProfile: SchoolAdminAccount | null;
   teacherProfile: TeacherAccount | null;
-  seedReady: boolean;
-  onSeedCompleted: () => void;
   onLogout: () => Promise<void>;
   onBackToStudent: () => void;
 }
@@ -64,8 +68,6 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
   staffRole,
   schoolAdminProfile,
   teacherProfile,
-  seedReady,
-  onSeedCompleted,
   onLogout,
   onBackToStudent,
 }) => {
@@ -80,6 +82,8 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
   const [overview, setOverview] = useState<AdminOverviewPayload | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const [seedNotice, setSeedNotice] = useState<string | null>(null);
 
   const isDeveloper = staffRole === 'developer';
   const isAdmin = staffRole === 'developer' || staffRole === 'school_admin';
@@ -92,16 +96,6 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
         : tab
   );
 
-  const onSeedCompletedRef = useRef(onSeedCompleted);
-  useEffect(() => {
-    onSeedCompletedRef.current = onSeedCompleted;
-  }, [onSeedCompleted]);
-
-  const seedReadyRef = useRef(seedReady);
-  useEffect(() => {
-    seedReadyRef.current = seedReady;
-  }, [seedReady]);
-
   useEffect(() => {
     if (!isAdmin && activeTab === 'teachers') {
       setActiveTab('monitor');
@@ -112,10 +106,6 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
     if (!user || !isStaff) return;
     setLoadError(null);
     try {
-      if (isDeveloper && !seedReadyRef.current) {
-        await ensureSeedDataIfEmpty();
-        onSeedCompletedRef.current();
-      }
       const data = await loadAdminOverviewOnce(staffRole);
       setOverview(data);
     } catch (err) {
@@ -123,7 +113,7 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
         err instanceof Error ? err.message : 'Gagal memuat data pengawas dari server.'
       );
     }
-  }, [isDeveloper, isStaff, staffRole, user]);
+  }, [isStaff, staffRole, user]);
 
   useEffect(() => {
     if (!user || !isStaff) return;
@@ -142,11 +132,51 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
     if (!user || !isStaff || activeTab !== 'monitor') return;
     const unsubAttempts = subscribeAttemptsRealtime((rows) => {
       setOverview((prev) => (prev ? { ...prev, attempts: rows } : prev));
-    });
+    }, staffRole);
     return () => {
       unsubAttempts();
     };
-  }, [activeTab, isStaff, user]);
+  }, [activeTab, isStaff, staffRole, user]);
+
+  const handlePurgeDummyData = async () => {
+    if (!isDeveloper || seedBusy) return;
+    setSeedBusy(true);
+    setLoadError(null);
+    setSeedNotice(null);
+    try {
+      const res = await developerPurgeSeedData();
+      await fetchOverview();
+      setSeedNotice(
+        `Data dummy dibersihkan: ${res.deletedExams} mapel, ${res.deletedStudents} siswa, ${res.deletedSessions} sesi, dan ${res.deletedAttempts} riwayat ujian.`
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'Gagal menghapus data dummy dari database.'
+      );
+    } finally {
+      setSeedBusy(false);
+    }
+  };
+
+  const handleLoadDummyData = async () => {
+    if (!isDeveloper || seedBusy) return;
+    setSeedBusy(true);
+    setLoadError(null);
+    setSeedNotice(null);
+    try {
+      const res = await developerSeedDemoData();
+      await fetchOverview();
+      setSeedNotice(
+        `Data dummy demo dimuat khusus Developer (${res.addedExams} mapel, ${res.addedStudents} siswa, ${res.addedSessions} sesi). Data ini disembunyikan dari TU, Guru, dan Siswa.`
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'Gagal memuat data dummy demo.'
+      );
+    } finally {
+      setSeedBusy(false);
+    }
+  };
 
   const handleStaffLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -515,6 +545,68 @@ export const ProctorDashboard: React.FC<ProctorDashboardProps> = ({
         >
           {loadError}
         </SmoothBanner>
+
+        <SmoothBanner
+          show={Boolean(seedNotice)}
+          variant="success"
+          onDismiss={() => setSeedNotice(null)}
+          className="mb-5"
+        >
+          {seedNotice}
+        </SmoothBanner>
+
+        {isDeveloper && overview && (() => {
+          const seedStudentsCount = overview.students.filter((s) => SEED_STUDENT_IDS.has(s.id)).length;
+          const seedExamsCount = overview.exams.filter((e) => SEED_EXAM_IDS.has(e.id)).length;
+          const seedSessionsCount = overview.sessions.filter((s) => SEED_SESSION_IDS.has(s.id)).length;
+          const hasSeedData =
+            seedStudentsCount > 0 || seedExamsCount > 0 || seedSessionsCount > 0;
+
+          return (
+            <div className="mb-5 rounded-[22px] border border-black/[0.06] bg-white px-4 py-3.5 shadow-[0_6px_20px_rgba(11,19,32,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-[#EEF4FF] text-[#006BFF] flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-[#0B1320]">
+                    {hasSeedData
+                      ? 'Data Dummy Masih Tersimpan di Database (Khusus Developer)'
+                      : 'Database Bersih dari Data Dummy'}
+                  </p>
+                  <p className="text-[#64748B] mt-0.5">
+                    {hasSeedData
+                      ? `${seedExamsCount} mapel, ${seedStudentsCount} siswa, dan ${seedSessionsCount} sesi contoh aktif untuk Developer. Admin TU, Guru, dan Siswa tidak melihat data ini.`
+                      : 'Tidak ada data dummy di database. Semua akun hanya menampilkan data asli sekolah.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {hasSeedData ? (
+                  <button
+                    type="button"
+                    onClick={() => void handlePurgeDummyData()}
+                    disabled={seedBusy}
+                    className="px-3.5 py-2 rounded-full text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{seedBusy ? 'Menghapus...' : 'Hapus Permanen Data Dummy'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadDummyData()}
+                    disabled={seedBusy}
+                    className="px-3.5 py-2 rounded-full text-xs font-semibold text-[#006BFF] bg-[#EEF4FF] hover:bg-[#DCE8FF] border border-[#006BFF]/20 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{seedBusy ? 'Memuat...' : 'Muat Data Dummy Demo'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         <AnimatePresence mode="wait">
           {loadingOverview && !overview ? (

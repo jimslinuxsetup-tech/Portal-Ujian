@@ -288,93 +288,120 @@ export async function checkIsAdminUser(user: User | null): Promise<boolean> {
   return status.role === 'developer' || status.role === 'school_admin';
 }
 
-let activeSeedPromise: Promise<void> | null = null;
+export const SEED_STUDENT_IDS = new Set([
+  'stu-01',
+  'stu-02',
+  'stu-03',
+  'stu-04',
+  'stu-05',
+  'stu-06',
+  'stu-07',
+  'stu-08',
+]);
 
-// Seed initial SMP students & 3 exams (with PG + Essay) when Firestore is brand new
-export async function ensureSeedDataIfEmpty(): Promise<void> {
-  if (activeSeedPromise) return activeSeedPromise;
-  activeSeedPromise = runSeedIfEmpty().finally(() => {
-    activeSeedPromise = null;
-  });
-  return activeSeedPromise;
-}
+const SEED_STUDENT_CODES = [
+  'SMP9A01',
+  'SMP9A02',
+  'SMP9A03',
+  'SMP9B01',
+  'SMP9B02',
+  'SMP9B03',
+  'SMP8A01',
+  'SMP7A01',
+];
 
-async function runSeedIfEmpty(): Promise<void> {
-  let examsEmpty = false;
-  let studentsEmpty = false;
-  let sessionsEmpty = false;
+export const SEED_EXAM_IDS = new Set(['exam-mtk-9', 'exam-bin-9', 'exam-ipa-all']);
+export const SEED_SESSION_IDS = new Set(['sesi-1', 'sesi-2']);
+
+export async function developerSeedDemoData(): Promise<{
+  addedStudents: number;
+  addedSessions: number;
+  addedExams: number;
+}> {
+  let existingStudentIds = new Set<string>();
+  let existingSessionIds = new Set<string>();
+  let existingExamIds = new Set<string>();
 
   try {
-    const [examsSnap, stuSnap, sesSnap] = await Promise.all([
-      getDocs(collection(db, 'exams')),
+    const [stuSnap, sesSnap, examsSnap] = await Promise.all([
       getDocs(collection(db, 'students')),
       getDocs(collection(db, 'examSessions')),
+      getDocs(collection(db, 'exams')),
     ]);
-    examsEmpty = examsSnap.empty;
-    studentsEmpty = stuSnap.empty;
-    sessionsEmpty = sesSnap.empty;
+    existingStudentIds = new Set(stuSnap.docs.map((d) => d.id));
+    existingSessionIds = new Set(sesSnap.docs.map((d) => d.id));
+    existingExamIds = new Set(examsSnap.docs.map((d) => d.id));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'exams');
   }
 
-  if (!examsEmpty) return;
+  let addedStudents = 0;
+  let addedSessions = 0;
+  let addedExams = 0;
 
-  if (studentsEmpty || sessionsEmpty) {
-    const metaBatch = writeBatch(db);
+  const seedStudents: Array<{ id: string } & Omit<Student, 'id' | 'kodeUnik'> & { kodeUnik: string }> = [
+    { id: 'stu-01', nisn: '0094812001', nama: 'Ahmad Fauzan Pratama', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A01', pin: 'SMP9A01' },
+    { id: 'stu-02', nisn: '0094812002', nama: 'Siti Rahmawati', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'P', kodeUnik: 'SMP9A02', pin: 'SMP9A02' },
+    { id: 'stu-03', nisn: '0094812003', nama: 'Budi Santoso', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A03', pin: 'SMP9A03' },
+    { id: 'stu-04', nisn: '0094812004', nama: 'Dewi Lestari', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B01', pin: 'SMP9B01' },
+    { id: 'stu-05', nisn: '0094812005', nama: 'Rizky Ramadhan', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'L', kodeUnik: 'SMP9B02', pin: 'SMP9B02' },
+    { id: 'stu-06', nisn: '0094812006', nama: 'Nadia Putri Aulia', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B03', pin: 'SMP9B03' },
+    { id: 'stu-07', nisn: '0103724011', nama: 'Fajar Nugroho', kelas: 'VIII A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP8A01', pin: 'SMP8A01' },
+    { id: 'stu-08', nisn: '0115918022', nama: 'Intan Permata Sari', kelas: 'VII A', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP7A01', pin: 'SMP7A01' },
+  ];
 
-    if (studentsEmpty) {
-      const seedStudents: Array<Omit<Student, 'id' | 'kodeUnik'> & { kodeUnik: string }> = [
-        { nisn: '0094812001', nama: 'Ahmad Fauzan Pratama', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A01', pin: 'SMP9A01' },
-        { nisn: '0094812002', nama: 'Siti Rahmawati', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'P', kodeUnik: 'SMP9A02', pin: 'SMP9A02' },
-        { nisn: '0094812003', nama: 'Budi Santoso', kelas: 'IX A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP9A03', pin: 'SMP9A03' },
-        { nisn: '0094812004', nama: 'Dewi Lestari', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B01', pin: 'SMP9B01' },
-        { nisn: '0094812005', nama: 'Rizky Ramadhan', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'L', kodeUnik: 'SMP9B02', pin: 'SMP9B02' },
-        { nisn: '0094812006', nama: 'Nadia Putri Aulia', kelas: 'IX B', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP9B03', pin: 'SMP9B03' },
-        { nisn: '0103724011', nama: 'Fajar Nugroho', kelas: 'VIII A', ruang: 'Lab Komputer 1', jenisKelamin: 'L', kodeUnik: 'SMP8A01', pin: 'SMP8A01' },
-        { nisn: '0115918022', nama: 'Intan Permata Sari', kelas: 'VII A', ruang: 'Lab Komputer 2', jenisKelamin: 'P', kodeUnik: 'SMP7A01', pin: 'SMP7A01' },
-      ];
+  const metaBatch = writeBatch(db);
+  let metaOps = 0;
 
-      for (let i = 0; i < seedStudents.length; i++) {
-        const s = seedStudents[i];
-        const id = `stu-0${i + 1}`;
-        const lookupHash = await sha256Hex(s.kodeUnik.toUpperCase());
-        metaBatch.set(doc(db, 'students', id), {
-          id,
-          ...s,
-          lookupHash,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        metaBatch.set(doc(db, 'studentLookup', lookupHash), {
-          studentId: id,
-          nisn: s.nisn,
-          nama: s.nama,
-          kelas: s.kelas,
-          ruang: s.ruang,
-          jenisKelamin: s.jenisKelamin,
-        });
-      }
-    }
+  for (const s of seedStudents) {
+    if (existingStudentIds.has(s.id)) continue;
+    const lookupHash = await sha256Hex(s.kodeUnik.toUpperCase());
+    metaBatch.set(doc(db, 'students', s.id), {
+      id: s.id,
+      nisn: s.nisn,
+      nama: s.nama,
+      kelas: s.kelas,
+      ruang: s.ruang,
+      jenisKelamin: s.jenisKelamin,
+      kodeUnik: s.kodeUnik,
+      pin: s.pin,
+      lookupHash,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    metaBatch.set(doc(db, 'studentLookup', lookupHash), {
+      studentId: s.id,
+      nisn: s.nisn,
+      nama: s.nama,
+      kelas: s.kelas,
+      ruang: s.ruang,
+      jenisKelamin: s.jenisKelamin,
+    });
+    addedStudents++;
+    metaOps += 2;
+  }
 
-    if (sessionsEmpty) {
-      const todayStr = new Date().toISOString().slice(0, 10);
-      SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
-        const sid = `sesi-${idx + 1}`;
-        metaBatch.set(doc(db, 'examSessions', sid), {
-          id: sid,
-          name: preset.name,
-          date: todayStr,
-          startTime: preset.startTime,
-          endTime: preset.endTime,
-          room: preset.room,
-          notes: preset.notes,
-          active: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
-    }
+  const todayStr = new Date().toISOString().slice(0, 10);
+  SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
+    const sid = `sesi-${idx + 1}`;
+    if (existingSessionIds.has(sid)) return;
+    metaBatch.set(doc(db, 'examSessions', sid), {
+      id: sid,
+      name: preset.name,
+      date: todayStr,
+      startTime: preset.startTime,
+      endTime: preset.endTime,
+      room: preset.room,
+      notes: preset.notes,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    addedSessions++;
+    metaOps++;
+  });
 
+  if (metaOps > 0) {
     try {
       await metaBatch.commit();
     } catch (err) {
@@ -450,6 +477,7 @@ async function runSeedIfEmpty(): Promise<void> {
   ];
 
   for (const ex of seedExams) {
+    if (existingExamIds.has(ex.id)) continue;
     const examBatch = writeBatch(db);
     const tokenHash = await sha256Hex(`${ex.id}:${ex.token.toUpperCase()}`);
     const defaultDate = new Date().toISOString().slice(0, 10);
@@ -502,64 +530,144 @@ async function runSeedIfEmpty(): Promise<void> {
 
     try {
       await examBatch.commit();
+      addedExams++;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `seed/${ex.id}`);
     }
   }
+
+  return { addedStudents, addedSessions, addedExams };
 }
 
-export async function ensureDefaultSessionsIfEmpty(): Promise<void> {
+export async function developerPurgeSeedData(): Promise<{
+  deletedStudents: number;
+  deletedExams: number;
+  deletedSessions: number;
+  deletedAttempts: number;
+}> {
+  let deletedStudents = 0;
+  let deletedExams = 0;
+  let deletedSessions = 0;
+  let deletedAttempts = 0;
+
   try {
-    const snap = await getDocs(collection(db, 'examSessions'));
-    if (!snap.empty) return;
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const batch = writeBatch(db);
-    SESSION_PRESETS.slice(0, 2).forEach((preset, idx) => {
-      const sid = `sesi-${idx + 1}`;
-      batch.set(doc(db, 'examSessions', sid), {
-        id: sid,
-        name: preset.name,
-        date: todayStr,
-        startTime: preset.startTime,
-        endTime: preset.endTime,
-        room: preset.room,
-        notes: preset.notes,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-    await batch.commit();
-  } catch {
-    // non-fatal if read/write fails
+    const [stuSnap, examSnap, sesSnap, attSnap] = await Promise.all([
+      getDocs(collection(db, 'students')),
+      getDocs(collection(db, 'exams')),
+      getDocs(collection(db, 'examSessions')),
+      getDocs(collection(db, 'attempts')),
+    ]);
+
+    const deleteRefs: Array<ReturnType<typeof doc>> = [];
+    const lookupHashesToDelete = new Set<string>();
+
+    for (const code of SEED_STUDENT_CODES) {
+      lookupHashesToDelete.add(await sha256Hex(code.toUpperCase()));
+    }
+
+    for (const d of stuSnap.docs) {
+      if (!SEED_STUDENT_IDS.has(d.id)) continue;
+      deleteRefs.push(d.ref);
+      deletedStudents++;
+      const data = d.data();
+      if (typeof data.lookupHash === 'string' && data.lookupHash) {
+        lookupHashesToDelete.add(data.lookupHash);
+      }
+      const rawCode = String(data.kodeUnik ?? data.pin ?? '').trim().toUpperCase();
+      if (rawCode.length >= 4) {
+        lookupHashesToDelete.add(await sha256Hex(rawCode));
+      }
+    }
+
+    for (const h of lookupHashesToDelete) {
+      deleteRefs.push(doc(db, 'studentLookup', h));
+    }
+
+    const realExamSessionIds = new Set<string>();
+    const realExamSessionNames = new Set<string>();
+
+    for (const d of examSnap.docs) {
+      const data = d.data();
+      if (!SEED_EXAM_IDS.has(d.id)) {
+        if (typeof data.sessionId === 'string' && data.sessionId) {
+          realExamSessionIds.add(data.sessionId);
+        }
+        if (typeof data.sessionName === 'string' && data.sessionName) {
+          realExamSessionNames.add(data.sessionName.trim().toLowerCase());
+        }
+        continue;
+      }
+
+      const qSnap = await getDocs(collection(db, 'exams', d.id, 'questions'));
+      for (const qd of qSnap.docs) {
+        deleteRefs.push(qd.ref);
+      }
+      deleteRefs.push(doc(db, 'exams', d.id, 'secrets', 'config'));
+      deleteRefs.push(doc(db, 'exams', d.id, 'grading', 'keys'));
+      deleteRefs.push(d.ref);
+      deletedExams++;
+    }
+
+    for (const d of attSnap.docs) {
+      const data = d.data();
+      const examId = String(data.examId ?? '');
+      const studentId = String(data.studentId ?? '');
+      if (SEED_EXAM_IDS.has(examId) || SEED_STUDENT_IDS.has(studentId)) {
+        deleteRefs.push(d.ref);
+        deletedAttempts++;
+      }
+    }
+
+    for (const d of sesSnap.docs) {
+      if (!SEED_SESSION_IDS.has(d.id)) continue;
+      const sesName = String(d.data().name ?? '').trim().toLowerCase();
+      if (realExamSessionIds.has(d.id) || (sesName && realExamSessionNames.has(sesName))) {
+        continue;
+      }
+      deleteRefs.push(d.ref);
+      deletedSessions++;
+    }
+
+    const CHUNK = 100;
+    for (let i = 0; i < deleteRefs.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      deleteRefs.slice(i, i + CHUNK).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+
+    return { deletedStudents, deletedExams, deletedSessions, deletedAttempts };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'seed-purge');
   }
 }
 
-export async function fetchActivePublicExams(): Promise<ExamPublic[]> {
+export async function fetchActivePublicExams(includeSeed = false): Promise<ExamPublic[]> {
   try {
     const q = query(collection(db, 'exams'), where('active', '==', true));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: data.id,
-        title: data.title,
-        subject: data.subject,
-        subjectCode: typeof data.subjectCode === 'string' ? data.subjectCode : undefined,
-        gradeLevel: data.gradeLevel,
-        sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
-        sessionName: typeof data.sessionName === 'string' ? data.sessionName : undefined,
-        sessionDate: typeof data.sessionDate === 'string' ? data.sessionDate : undefined,
-        startTime: typeof data.startTime === 'string' ? data.startTime : undefined,
-        endTime: typeof data.endTime === 'string' ? data.endTime : undefined,
-        room: typeof data.room === 'string' ? data.room : undefined,
-        durationMinutes: data.durationMinutes,
-        maxViolations: data.maxViolations,
-        showScoreToStudent: data.showScoreToStudent,
-        active: Boolean(data.active),
-        questionCount: data.questionCount ?? 0,
-      };
-    });
+    return snap.docs
+      .filter((d) => includeSeed || !SEED_EXAM_IDS.has(d.id))
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: data.id,
+          title: data.title,
+          subject: data.subject,
+          subjectCode: typeof data.subjectCode === 'string' ? data.subjectCode : undefined,
+          gradeLevel: data.gradeLevel,
+          sessionId: typeof data.sessionId === 'string' ? data.sessionId : undefined,
+          sessionName: typeof data.sessionName === 'string' ? data.sessionName : undefined,
+          sessionDate: typeof data.sessionDate === 'string' ? data.sessionDate : undefined,
+          startTime: typeof data.startTime === 'string' ? data.startTime : undefined,
+          endTime: typeof data.endTime === 'string' ? data.endTime : undefined,
+          room: typeof data.room === 'string' ? data.room : undefined,
+          durationMinutes: data.durationMinutes,
+          maxViolations: data.maxViolations,
+          showScoreToStudent: data.showScoreToStudent,
+          active: Boolean(data.active),
+          questionCount: data.questionCount ?? 0,
+        };
+      });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'exams');
   }
@@ -939,9 +1047,6 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
   const isAdmin = role === 'developer' || role === 'school_admin';
   const isDeveloper = role === 'developer';
   try {
-    if (isDeveloper) {
-      await ensureDefaultSessionsIfEmpty();
-    }
     const [stuSnap, examSnap, sesSnap, attSnap, teacherSnap, schoolAdminSnap] = await Promise.all([
       getDocs(collection(db, 'students')),
       getDocs(collection(db, 'exams')),
@@ -952,6 +1057,7 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
     ]);
 
     const students: Student[] = stuSnap.docs
+      .filter((d) => isDeveloper || !SEED_STUDENT_IDS.has(d.id))
       .map((d) => {
         const s = d.data();
         const code = String(s.kodeUnik ?? s.pin ?? '').toUpperCase();
@@ -980,24 +1086,12 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
           .sort((a, b) => a.username.localeCompare(b.username))
       : [];
 
-    const sessions: ExamSession[] = sesSnap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: String(data.id),
-          name: String(data.name),
-          date: String(data.date),
-          startTime: String(data.startTime),
-          endTime: String(data.endTime),
-          room: String(data.room),
-          notes: typeof data.notes === 'string' ? data.notes : '',
-          active: Boolean(data.active),
-        };
-      })
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    const visibleExamDocs = examSnap.docs.filter(
+      (d) => isDeveloper || !SEED_EXAM_IDS.has(d.id)
+    );
 
     const exams: ExamAdmin[] = await Promise.all(
-      examSnap.docs.map(async (d) => {
+      visibleExamDocs.map(async (d) => {
         const e = d.data();
         const [qSnap, secSnap, keySnap] = await Promise.all([
           getDocs(query(collection(db, 'exams', e.id, 'questions'), orderBy('order', 'asc'))),
@@ -1047,37 +1141,46 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
       })
     );
 
-    const attempts: MonitorAttemptRow[] = attSnap.docs.map((d) => {
-      const data = d.data();
-      return {
-        attempt: mapAttemptDoc(data),
-        student: {
-          id: String(data.studentId),
-          nisn: String(data.nisn),
-          nama: String(data.studentNama),
-          kelas: String(data.studentKelas),
-          ruang: String(data.studentRuang),
-          jenisKelamin: 'L',
-        },
-        examTitle: String(data.examTitle ?? ''),
-        examSubject: String(data.examSubject ?? ''),
-        hasEssay: Boolean(data.hasEssay),
-      };
-    });
+    const usedSessionIds = new Set(
+      exams.map((ex) => ex.sessionId).filter((v): v is string => Boolean(v))
+    );
+    const usedSessionNames = new Set(
+      exams
+        .map((ex) => ex.sessionName?.trim().toLowerCase())
+        .filter((v): v is string => Boolean(v))
+    );
 
-    return { students, exams, sessions, attempts, teachers, schoolAdmins };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'admin-overview');
-  }
-}
+    const sessions: ExamSession[] = sesSnap.docs
+      .filter((d) => {
+        if (isDeveloper || !SEED_SESSION_IDS.has(d.id)) return true;
+        const sesName = String(d.data().name ?? '').trim().toLowerCase();
+        return usedSessionIds.has(d.id) || (Boolean(sesName) && usedSessionNames.has(sesName));
+      })
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id),
+          name: String(data.name),
+          date: String(data.date),
+          startTime: String(data.startTime),
+          endTime: String(data.endTime),
+          room: String(data.room),
+          notes: typeof data.notes === 'string' ? data.notes : '',
+          active: Boolean(data.active),
+        };
+      })
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-export function subscribeAttemptsRealtime(
-  onUpdate: (rows: MonitorAttemptRow[]) => void
-): () => void {
-  return onSnapshot(
-    collection(db, 'attempts'),
-    (snap) => {
-      const rows: MonitorAttemptRow[] = snap.docs.map((d) => {
+    const attempts: MonitorAttemptRow[] = attSnap.docs
+      .filter((d) => {
+        if (isDeveloper) return true;
+        const data = d.data();
+        return (
+          !SEED_EXAM_IDS.has(String(data.examId ?? '')) &&
+          !SEED_STUDENT_IDS.has(String(data.studentId ?? ''))
+        );
+      })
+      .map((d) => {
         const data = d.data();
         return {
           attempt: mapAttemptDoc(data),
@@ -1094,6 +1197,47 @@ export function subscribeAttemptsRealtime(
           hasEssay: Boolean(data.hasEssay),
         };
       });
+
+    return { students, exams, sessions, attempts, teachers, schoolAdmins };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admin-overview');
+  }
+}
+
+export function subscribeAttemptsRealtime(
+  onUpdate: (rows: MonitorAttemptRow[]) => void,
+  role: StaffRole = 'developer'
+): () => void {
+  const isDeveloper = role === 'developer';
+  return onSnapshot(
+    collection(db, 'attempts'),
+    (snap) => {
+      const rows: MonitorAttemptRow[] = snap.docs
+        .filter((d) => {
+          if (isDeveloper) return true;
+          const data = d.data();
+          return (
+            !SEED_EXAM_IDS.has(String(data.examId ?? '')) &&
+            !SEED_STUDENT_IDS.has(String(data.studentId ?? ''))
+          );
+        })
+        .map((d) => {
+          const data = d.data();
+          return {
+            attempt: mapAttemptDoc(data),
+            student: {
+              id: String(data.studentId),
+              nisn: String(data.nisn),
+              nama: String(data.studentNama),
+              kelas: String(data.studentKelas),
+              ruang: String(data.studentRuang),
+              jenisKelamin: 'L',
+            },
+            examTitle: String(data.examTitle ?? ''),
+            examSubject: String(data.examSubject ?? ''),
+            hasEssay: Boolean(data.hasEssay),
+          };
+        });
       onUpdate(rows);
     },
     (error) => {

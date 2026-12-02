@@ -8,7 +8,6 @@ import { ProctorDashboard } from './components/ProctorDashboard';
 import { StudentLoginView } from './components/StudentLoginView';
 import { auth } from './firebase';
 import {
-  ensureSeedDataIfEmpty,
   resolveUserStaffStatus,
   startStudentExamAttempt,
 } from './services/examFirestore';
@@ -36,7 +35,6 @@ export default function App() {
   const [staffRole, setStaffRole] = useState<StaffRole>('none');
   const [schoolAdminProfile, setSchoolAdminProfile] = useState<SchoolAdminAccount | null>(null);
   const [teacherProfile, setTeacherProfile] = useState<TeacherAccount | null>(null);
-  const [seedDone, setSeedDone] = useState(false);
 
   const [studentPayload, setStudentPayload] = useState<StudentExamPayload | null>(null);
 
@@ -48,17 +46,6 @@ export default function App() {
         setStaffRole(staff.role);
         setSchoolAdminProfile(staff.schoolAdmin);
         setTeacherProfile(staff.teacher);
-        if (staff.role === 'developer') {
-          try {
-            await ensureSeedDataIfEmpty();
-          } catch {
-            // Handled downstream if rules reject
-          } finally {
-            setSeedDone(true);
-          }
-        } else {
-          setSeedDone(true);
-        }
       } else {
         setStaffRole('none');
         setSchoolAdminProfile(null);
@@ -112,10 +99,6 @@ export default function App() {
     setStudentPayload(null);
     setView('student_login');
   };
-
-  const handleSeedCompleted = useCallback(() => {
-    setSeedDone(true);
-  }, []);
 
   const handleBackToStudent = useCallback(() => {
     setView('student_login');
@@ -215,8 +198,6 @@ export default function App() {
               staffRole={staffRole}
               schoolAdminProfile={schoolAdminProfile}
               teacherProfile={teacherProfile}
-              seedReady={seedDone}
-              onSeedCompleted={handleSeedCompleted}
               onLogout={handleSignOut}
               onBackToStudent={handleBackToStudent}
             />
@@ -276,7 +257,7 @@ export default function App() {
             <StudentLoginView
               user={user}
               isAdmin={isStaff}
-              seedReady={seedDone}
+              isDeveloper={staffRole === 'developer'}
               onSuccess={handleStudentLoginSuccess}
               onOpenProctor={() => setView('proctor')}
             />

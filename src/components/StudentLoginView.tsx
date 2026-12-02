@@ -23,7 +23,7 @@ import { AppNavbar } from './AppNavbar';
 interface StudentLoginViewProps {
   user: User | null;
   isAdmin: boolean;
-  seedReady: boolean;
+  isDeveloper: boolean;
   onSuccess: (payload: StudentExamPayload) => void;
   onOpenProctor: () => void;
 }
@@ -40,7 +40,7 @@ const APPLE_EASE = [0.22, 1, 0.36, 1] as const;
 export const StudentLoginView: React.FC<StudentLoginViewProps> = ({
   user,
   isAdmin,
-  seedReady,
+  isDeveloper,
   onSuccess,
   onOpenProctor,
 }) => {
@@ -101,7 +101,7 @@ export const StudentLoginView: React.FC<StudentLoginViewProps> = ({
     let active = true;
     setLoadingInit(true);
     setError(null);
-    fetchActivePublicExams()
+    fetchActivePublicExams(isDeveloper)
       .then((list) => {
         if (!active) return;
         setExams(list);
@@ -121,7 +121,7 @@ export const StudentLoginView: React.FC<StudentLoginViewProps> = ({
     return () => {
       active = false;
     };
-  }, [user, seedReady]);
+  }, [user, isDeveloper]);
 
   // Automatic student profile lookup whenever Kode Unik changes
   useEffect(() => {
@@ -552,7 +552,7 @@ export const StudentLoginView: React.FC<StudentLoginViewProps> = ({
                           type="text"
                           value={kodeUnik}
                           onChange={(e) => setKodeUnik(e.target.value.toUpperCase())}
-                          placeholder="Contoh: SMP9A01"
+                          placeholder="Contoh: AHMAD9A42"
                           className="w-full px-3.5 py-2.5 text-sm font-mono uppercase tracking-wider bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[#006BFF] focus:border-transparent transition-all"
                           autoComplete="off"
                         />
@@ -713,45 +713,47 @@ export const StudentLoginView: React.FC<StudentLoginViewProps> = ({
                     </form>
                   )}
 
-                  <div className="pt-2 border-t border-black/[0.06]">
-                    <button
-                      type="button"
-                      onClick={() => setShowHelper((v) => !v)}
-                      className="text-xs font-medium text-[#64748B] hover:text-[#006BFF] cursor-pointer transition-colors"
-                    >
-                      {showHelper ? 'Tutup kode uji coba' : 'Contoh kode unik uji coba'}
-                    </button>
+                  {isDeveloper && (
+                    <div className="pt-2 border-t border-black/[0.06]">
+                      <button
+                        type="button"
+                        onClick={() => setShowHelper((v) => !v)}
+                        className="text-xs font-medium text-[#64748B] hover:text-[#006BFF] cursor-pointer transition-colors"
+                      >
+                        {showHelper ? 'Tutup kode uji coba' : 'Contoh kode unik uji coba (Developer)'}
+                      </button>
 
-                    <AnimatePresence>
-                      {showHelper && (
-                        <motion.div
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: 'auto' }}
-                          exit={{ opacity: 0, height: 0 }}
-                          transition={{ duration: 0.22, ease: APPLE_EASE }}
-                          className="overflow-hidden"
-                        >
-                          <div className="mt-2.5 border border-[#E2E8F0] rounded-2xl divide-y divide-[#E2E8F0] bg-[#F8FAFC]">
-                            {SAMPLE_STUDENTS.map((stu) => (
-                              <button
-                                key={stu.kodeUnik}
-                                type="button"
-                                onClick={() => handleFillSampleStudent(stu)}
-                                className="w-full px-3.5 py-2.5 text-left hover:bg-[#EBF3FF]/70 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors"
-                              >
-                                <span className="font-semibold text-[#0B1320] truncate">
-                                  {stu.nama} ({stu.kelas})
-                                </span>
-                                <span className="font-mono font-bold text-[#006BFF] shrink-0">
-                                  {stu.kodeUnik}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
+                      <AnimatePresence>
+                        {showHelper && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={{ duration: 0.22, ease: APPLE_EASE }}
+                            className="overflow-hidden"
+                          >
+                            <div className="mt-2.5 border border-[#E2E8F0] rounded-2xl divide-y divide-[#E2E8F0] bg-[#F8FAFC]">
+                              {SAMPLE_STUDENTS.map((stu) => (
+                                <button
+                                  key={stu.kodeUnik}
+                                  type="button"
+                                  onClick={() => handleFillSampleStudent(stu)}
+                                  className="w-full px-3.5 py-2.5 text-left hover:bg-[#EBF3FF]/70 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors"
+                                >
+                                  <span className="font-semibold text-[#0B1320] truncate">
+                                    {stu.nama} ({stu.kelas})
+                                  </span>
+                                  <span className="font-mono font-bold text-[#006BFF] shrink-0">
+                                    {stu.kodeUnik}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
                 </div>
               </motion.div>
             </motion.div>
