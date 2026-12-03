@@ -991,6 +991,14 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
             </div>
           </LayoutGroup>
 
+          <SmoothBanner
+            show={Boolean(error)}
+            variant="error"
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </SmoothBanner>
+
           <form onSubmit={handleGenerate} className="space-y-3.5">
             {mode === 'batch' ? (
               <>
@@ -1129,6 +1137,14 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
             </button>
           </div>
 
+          <SmoothBanner
+            show={Boolean(error)}
+            variant="error"
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </SmoothBanner>
+
           <form onSubmit={handleImportTeachersSubmit} className="space-y-4">
             <div className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1156,10 +1172,10 @@ export const TeachersPanel: React.FC<TeachersPanelProps> = ({
                 </span>
                 <input
                   type="file"
-                  accept=".xlsx,.docx,.doc,.pdf,.csv"
+                  accept=".xlsx,.xls,.docx,.doc,.pdf,.csv,.txt"
                   onChange={handleTeacherFileUpload}
                   disabled={parsingFile || busy}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
             </div>

@@ -91,14 +91,24 @@ function parseCsvToRows(text: string): string[][] {
     .filter(Boolean);
 
   return lines.map((line) => {
-    const delimiter = line.includes(';') && !line.includes(',') ? ';' : line.includes('\t') ? '\t' : ',';
+    const delimiter =
+      line.includes(';') && !line.includes(',')
+        ? ';'
+        : line.includes('\t')
+        ? '\t'
+        : ',';
     const cols: string[] = [];
     let cur = '';
     let inQuotes = false;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (ch === '"') {
-        inQuotes = !inQuotes;
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
       } else if (ch === delimiter && !inQuotes) {
         cols.push(cur.trim());
         cur = '';
@@ -116,28 +126,56 @@ async function extractTextAndTablesFromBuffer(
   filename: string
 ): Promise<{
   kind: 'sheet' | 'doc';
-  rows: string[][];
+  sheets: string[][][];
   tables: string[][][];
   lines: string[];
 }> {
   const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  const isZipMagic =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
 
-  if (ext === 'xlsx') {
+  if (ext === 'xlsx' || (ext === 'xls' && isZipMagic)) {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
-    const sheet = workbook.worksheets[0];
-    if (!sheet) return { kind: 'sheet', rows: [], tables: [], lines: [] };
-    const rows: string[][] = [];
-    sheet.eachRow((row) => {
-      const vals = (row.values as ExcelJS.CellValue[]).slice(1).map(cellToString);
-      if (vals.some((v) => v.length > 0)) rows.push(vals);
-    });
-    return { kind: 'sheet', rows, tables: [], lines: [] };
+    const sheets: string[][][] = [];
+    for (const sheet of workbook.worksheets) {
+      const rows: string[][] = [];
+      sheet.eachRow((row) => {
+        const maxCols = Math.max(row.cellCount, sheet.columnCount, 6);
+        const vals: string[] = [];
+        for (let c = 1; c <= maxCols; c++) {
+          vals.push(cellToString(row.getCell(c).value));
+        }
+        if (vals.some((v) => v.length > 0)) rows.push(vals);
+      });
+      if (rows.length > 0) sheets.push(rows);
+    }
+    return { kind: 'sheet', sheets, tables: [], lines: [] };
   }
 
-  if (ext === 'csv') {
+  if (ext === 'xls') {
+    const head = buffer.subarray(0, 512).toString('utf8').toLowerCase();
+    if (head.includes('<html') || head.includes('<table')) {
+      const html = buffer.toString('utf8');
+      return {
+        kind: 'doc',
+        sheets: [],
+        tables: extractHtmlTables(html),
+        lines: htmlToLines(html),
+      };
+    }
+    throw new Error(
+      'Format .xls lama (Excel 97–2003) belum didukung. Simpan ulang file menjadi .xlsx atau .csv lalu unggah kembali.'
+    );
+  }
+
+  if (ext === 'csv' || ext === 'txt') {
     const rows = parseCsvToRows(buffer.toString('utf8'));
-    return { kind: 'sheet', rows, tables: [], lines: [] };
+    return { kind: 'sheet', sheets: [rows], tables: [], lines: [] };
   }
 
   if (ext === 'docx') {
@@ -148,7 +186,7 @@ async function extractTextAndTablesFromBuffer(
       const { value: raw } = await mammoth.extractRawText({ buffer });
       return {
         kind: 'doc',
-        rows: [],
+        sheets: [],
         tables,
         lines: raw
           .split(/\r?\n/)
@@ -156,21 +194,15 @@ async function extractTextAndTablesFromBuffer(
           .filter(Boolean),
       };
     }
-    return { kind: 'doc', rows: [], tables, lines };
+    return { kind: 'doc', sheets: [], tables, lines };
   }
 
   if (ext === 'doc') {
-    const isZipDocx =
-      buffer.length >= 4 &&
-      buffer[0] === 0x50 &&
-      buffer[1] === 0x4b &&
-      buffer[2] === 0x03 &&
-      buffer[3] === 0x04;
-    if (isZipDocx) {
+    if (isZipMagic) {
       const { value: html } = await mammoth.convertToHtml({ buffer });
       return {
         kind: 'doc',
-        rows: [],
+        sheets: [],
         tables: extractHtmlTables(html),
         lines: htmlToLines(html),
       };
@@ -180,7 +212,7 @@ async function extractTextAndTablesFromBuffer(
       const html = buffer.toString('utf8');
       return {
         kind: 'doc',
-        rows: [],
+        sheets: [],
         tables: extractHtmlTables(html),
         lines: htmlToLines(html),
       };
@@ -197,7 +229,12 @@ async function extractTextAndTablesFromBuffer(
       .split(/\r?\n/)
       .map((l) => l.replace(/\s+/g, ' ').trim())
       .filter(Boolean);
-    return { kind: 'doc', rows: [], tables: [], lines };
+    if (lines.length === 0) {
+      throw new Error(
+        'PDF tidak memiliki teks yang bisa dibaca (kemungkinan PDF hasil scan/gambar). Gunakan file .xlsx atau .docx agar dapat terbaca.'
+      );
+    }
+    return { kind: 'doc', sheets: [], tables: [], lines };
   }
 
   throw new Error(
@@ -222,7 +259,9 @@ function normalizeNisn(raw: string): string {
 }
 
 function looksLikeStudentHeader(row: string[]): boolean {
-  const joined = row.map((c) => c.toLowerCase().trim()).join(' ');
+  const nonEmpty = row.map((c) => c.toLowerCase().trim()).filter(Boolean);
+  if (nonEmpty.length < 2) return false;
+  const joined = nonEmpty.join(' ');
   return (
     joined.includes('nisn') ||
     joined.includes('nama siswa') ||
@@ -250,7 +289,14 @@ function parseStudentRows(rows: string[][]): ParsedStudentDraft[] {
       else if (col.includes('nama')) colMap.nama = i;
       else if (col.includes('kelas') || col === 'kls' || col.includes('rombel')) colMap.kelas = i;
       else if (col.includes('ruang') || col.includes('lab') || col.includes('sesi')) colMap.ruang = i;
-      else if (col === 'jk' || col === 'l/p' || col.includes('kelamin') || col.includes('gender'))
+      else if (
+        col === 'jk' ||
+        col.includes('(l/p)') ||
+        col.includes('l/p') ||
+        col.includes('kelamin') ||
+        col.includes('gender') ||
+        /\bjk\b/.test(col)
+      )
         colMap.jk = i;
       else if (col.includes('kode') || col === 'pin' || col.includes('token')) colMap.kode = i;
     });
@@ -310,8 +356,8 @@ function parseStudentRows(rows: string[][]): ParsedStudentDraft[] {
     results.push({
       nisn,
       nama: nama.slice(0, 80),
-      kelas: (kelas || 'IX A').trim().slice(0, 20),
-      ruang: (ruang || 'Lab Komputer 1').trim().slice(0, 40),
+      kelas: (kelas.trim() || 'IX A').slice(0, 20),
+      ruang: (ruang.trim() || 'Lab Komputer 1').slice(0, 40),
       jenisKelamin: normalizeGender(jkRaw),
       ...(cleanCode.length >= 4 ? { kodeUnik: cleanCode } : {}),
     });
@@ -413,7 +459,11 @@ export async function parseStudentsFromFile(
   const extracted = await extractTextAndTablesFromBuffer(buffer, filename);
 
   if (extracted.kind === 'sheet') {
-    return parseStudentRows(extracted.rows);
+    for (const rows of extracted.sheets) {
+      const parsed = parseStudentRows(rows);
+      if (parsed.length > 0) return parsed;
+    }
+    return [];
   }
 
   const fromTables: ParsedStudentDraft[] = [];
@@ -564,7 +614,11 @@ export async function parseTeachersFromFile(
   const extracted = await extractTextAndTablesFromBuffer(buffer, filename);
 
   if (extracted.kind === 'sheet') {
-    return parseTeacherRows(extracted.rows);
+    for (const rows of extracted.sheets) {
+      const parsed = parseTeacherRows(rows);
+      if (parsed.length > 0) return parsed;
+    }
+    return [];
   }
 
   const fromTables: ParsedTeacherDraft[] = [];

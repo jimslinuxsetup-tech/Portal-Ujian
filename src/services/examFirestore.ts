@@ -1393,18 +1393,22 @@ export async function adminImportStudentsBulk(
 
   try {
     for (const r of rows.slice(0, 500)) {
-      const cleanNisn = (r.nisn || '').trim();
-      const cleanNama = (r.nama || '').trim();
+      const cleanNisn = (r.nisn || '').replace(/\D/g, '').trim();
+      const cleanNama = (r.nama || '').trim().slice(0, 80);
       if (!/^\d{6,15}$/.test(cleanNisn) || !cleanNama || existingNisn.has(cleanNisn)) {
         skipped++;
         continue;
       }
       existingNisn.add(cleanNisn);
       const id = generateId('stu');
-      const kelas = (r.kelas || 'IX A').trim().slice(0, 20);
-      const ruang = (r.ruang || 'Lab Komputer 1').trim().slice(0, 40);
+      const kelas = (r.kelas?.trim() || 'IX A').slice(0, 20);
+      const ruang = (r.ruang?.trim() || 'Lab Komputer 1').slice(0, 40);
       const jk = r.jenisKelamin === 'P' ? 'P' : 'L';
-      let code = (r.kodeUnik || r.pin || '').trim().toUpperCase().slice(0, 24);
+      let code = (r.kodeUnik || r.pin || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 24);
       if (code.length < 4 || code === '123456' || existingCodes.has(code)) {
         do {
           code = generateStudentUniqueCode(kelas, cleanNama);
@@ -1416,7 +1420,7 @@ export async function adminImportStudentsBulk(
       batch.set(doc(db, 'students', id), {
         id,
         nisn: cleanNisn,
-        nama: cleanNama.slice(0, 80),
+        nama: cleanNama,
         kelas,
         ruang,
         jenisKelamin: jk,
@@ -1429,7 +1433,7 @@ export async function adminImportStudentsBulk(
       batch.set(doc(db, 'studentLookup', lookupHash), {
         studentId: id,
         nisn: cleanNisn,
-        nama: cleanNama.slice(0, 80),
+        nama: cleanNama,
         kelas,
         ruang,
         jenisKelamin: jk,
@@ -1437,7 +1441,7 @@ export async function adminImportStudentsBulk(
       added++;
       batchStudents++;
 
-      if (batchStudents >= 100) {
+      if (batchStudents >= 25) {
         await batch.commit();
         batch = writeBatch(db);
         batchStudents = 0;
@@ -2198,18 +2202,33 @@ export async function adminImportQuestions(
   exam: ExamAdmin,
   drafts: ParsedQuestionDraft[]
 ): Promise<number> {
+  const remainingSlots = Math.max(0, 200 - exam.questions.length);
+  if (remainingSlots === 0) {
+    throw new Error('Bank soal untuk ujian ini sudah mencapai batas maksimal 200 soal.');
+  }
+
   const keySnap = await getDoc(doc(db, 'exams', exam.id, 'grading', 'keys'));
   const currentKeys = { ...(keySnap.data()?.answers ?? {}) } as Record<string, unknown>;
 
   let order = exam.questions.length;
-  const items: Array<{ qId: string; docData: Record<string, unknown> }> = [];
+  const items: Array<{ qId: string; docData: Record<string, unknown>; hasImage: boolean }> = [];
 
-  for (const d of drafts.slice(0, 150)) {
+  for (const d of drafts.slice(0, Math.min(150, remainingSlots))) {
     if (!d.prompt.trim()) continue;
+    if (Object.keys(currentKeys).length >= 200) break;
+
     const qId = generateId('q');
     const qType: QuestionType = d.type === 'ESAI' ? 'ESAI' : 'PG';
-    const points = Math.min(100, Math.max(1, Math.round(Number(d.points) || (qType === 'ESAI' ? 20 : 10))));
-    const rawImg = typeof d.imageUrl === 'string' ? d.imageUrl.trim() : '';
+    const points = Math.min(
+      100,
+      Math.max(1, Math.round(Number(d.points) || (qType === 'ESAI' ? 20 : 10)))
+    );
+    const rawImg =
+      typeof d.imageUrl === 'string'
+        ? d.imageUrl.trim().startsWith('data:')
+          ? d.imageUrl.replace(/\s+/g, '')
+          : d.imageUrl.trim()
+        : '';
     const validImg =
       rawImg &&
       rawImg.length <= 400000 &&
@@ -2218,13 +2237,26 @@ export async function adminImportQuestions(
         ? rawImg
         : undefined;
 
+    const normalizedOptions =
+      qType === 'ESAI'
+        ? []
+        : [0, 1, 2, 3].map((idx) => {
+            const raw = (d.options?.[idx] ?? '').trim().slice(0, 400);
+            return raw || `Pilihan ${['A', 'B', 'C', 'D'][idx]}`;
+          });
+    const safeCorrectIndex =
+      qType === 'ESAI'
+        ? 0
+        : Math.min(3, Math.max(0, Math.round(Number(d.correctIndex) || 0)));
+
     items.push({
       qId,
+      hasImage: Boolean(validImg),
       docData: {
         id: qId,
         type: qType,
         prompt: d.prompt.trim().slice(0, 2000),
-        options: qType === 'ESAI' ? [] : d.options.map((o) => o.trim().slice(0, 400)),
+        options: normalizedOptions,
         ...(validImg ? { imageUrl: validImg } : {}),
         points,
         order: order++,
@@ -2232,7 +2264,7 @@ export async function adminImportQuestions(
     });
     currentKeys[qId] = {
       type: qType,
-      correctIndex: qType === 'ESAI' ? 0 : d.correctIndex,
+      correctIndex: safeCorrectIndex,
       essayRubric: qType === 'ESAI' ? (d.essayRubric ?? '').trim().slice(0, 1000) : '',
       points,
     };
@@ -2241,8 +2273,8 @@ export async function adminImportQuestions(
   if (items.length === 0) return 0;
 
   try {
-    // Commit in chunks of 10 to stay well below Firestore's 20-rule-lookup & 10MB batch limits
-    const CHUNK_SIZE = 10;
+    const hasAnyImage = items.some((it) => it.hasImage);
+    const CHUNK_SIZE = hasAnyImage ? 5 : 10;
     for (let i = 0; i < items.length; i += CHUNK_SIZE) {
       const batch = writeBatch(db);
       const slice = items.slice(i, i + CHUNK_SIZE);
@@ -2256,7 +2288,7 @@ export async function adminImportQuestions(
           updatedAt: serverTimestamp(),
         });
         batch.update(doc(db, 'exams', exam.id), {
-          questionCount: exam.questions.length + items.length,
+          questionCount: Math.min(200, exam.questions.length + items.length),
           updatedAt: serverTimestamp(),
         });
       }

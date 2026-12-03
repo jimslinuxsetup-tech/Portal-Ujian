@@ -245,8 +245,16 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
           });
       }
       const res = await adminImportStudentsBulk(rows);
+      if (res.added === 0) {
+        setError(
+          `Tidak ada siswa baru ditambahkan (${res.skipped} baris dilewati karena NISN sudah terdaftar atau belum valid 6–15 digit angka).`
+        );
+        return;
+      }
       setMessage(
-        `Impor selesai: ${res.added} siswa ditambahkan (kode unik otomatis terisi), ${res.skipped} dilewati (duplikat/tidak valid).`
+        `Impor selesai: ${res.added} siswa ditambahkan (kode unik otomatis terisi)${
+          res.skipped > 0 ? `, ${res.skipped} dilewati (duplikat/tidak valid)` : ''
+        }.`
       );
       await onRefresh();
       setParsedStudents([]);
@@ -554,6 +562,14 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
             </button>
           </div>
 
+          <SmoothBanner
+            show={Boolean(error)}
+            variant="error"
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </SmoothBanner>
+
           <form onSubmit={handleSaveStudent} className="space-y-3.5">
             <div>
               <label className="block text-xs font-semibold text-[#0B3558] mb-1">
@@ -754,6 +770,14 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
             </div>
           </LayoutGroup>
 
+          <SmoothBanner
+            show={Boolean(error)}
+            variant="error"
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </SmoothBanner>
+
           <form onSubmit={handleImportSubmit} className="space-y-4">
             {importMode === 'file' ? (
               <>
@@ -783,10 +807,10 @@ export const StudentsPanel: React.FC<StudentsPanelProps> = ({
                     </span>
                     <input
                       type="file"
-                      accept=".xlsx,.docx,.doc,.pdf,.csv"
+                      accept=".xlsx,.xls,.docx,.doc,.pdf,.csv,.txt"
                       onChange={handleRosterFileUpload}
                       disabled={parsingFile || busy}
-                      className="hidden"
+                      className="sr-only"
                     />
                   </label>
                 </div>

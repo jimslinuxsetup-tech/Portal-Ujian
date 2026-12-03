@@ -1335,6 +1335,12 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
             </button>
           </div>
 
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
+              {error}
+            </div>
+          )}
+
             <form
               onSubmit={handleSaveQuestion}
               onPaste={handleQuestionModalPaste}
@@ -1608,7 +1614,7 @@ export const ExamsPanel: React.FC<ExamsPanelProps> = ({
                   </span>
                   <input
                     type="file"
-                    accept=".docx,.doc,.pdf,.xlsx,.csv"
+                    accept=".docx,.doc,.pdf,.xlsx,.xls,.csv,.txt"
                     onChange={handleFileChange}
                     disabled={parsingFile}
                     className="sr-only"

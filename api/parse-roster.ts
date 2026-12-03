@@ -17,10 +17,10 @@ const upload = multer({
   },
   fileFilter: (_req, file, cb) => {
     const ext = file.originalname.split('.').pop()?.toLowerCase() ?? '';
-    if (['docx', 'doc', 'pdf', 'xlsx', 'csv'].includes(ext)) {
+    if (['docx', 'doc', 'pdf', 'xlsx', 'xls', 'csv', 'txt'].includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Format file harus .xlsx, .docx, .doc, .pdf, atau .csv'));
+      cb(new Error('Format file harus .xlsx, .docx, .doc, .pdf, .csv, atau .txt'));
     }
   },
 });

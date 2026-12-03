@@ -45,13 +45,48 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function isUsableImageSrc(src: string): boolean {
-  const trimmed = src.trim();
+  const trimmed = src.replace(/\s+/g, '').trim();
   if (!trimmed) return false;
   if (/^https:\/\/[^\s]+$/i.test(trimmed)) return true;
   if (/^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return true;
   }
   return false;
+}
+
+function stripHtmlBasic(raw: string): string {
+  return decodeHtmlEntities(
+    raw
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n+/g, '\n')
+    .trim();
+}
+
+function extractHtmlTables(html: string): string[][][] {
+  const tables: string[][][] = [];
+  const tableMatches = html.match(/<table\b[\s\S]*?<\/table>/gi) ?? [];
+  for (const tbl of tableMatches) {
+    const rows: string[][] = [];
+    const trMatches = tbl.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? [];
+    for (const tr of trMatches) {
+      const cells: string[] = [];
+      const cellMatches = tr.match(/<t[dh]\b[\s\S]*?<\/t[dh]>/gi) ?? [];
+      for (const cell of cellMatches) {
+        cells.push(stripHtmlBasic(cell));
+      }
+      if (cells.some((c) => c.length > 0)) {
+        rows.push(cells);
+      }
+    }
+    if (rows.length > 0) {
+      tables.push(rows);
+    }
+  }
+  return tables;
 }
 
 function htmlToStructuredTextWithImages(rawHtml: string): string {
@@ -71,7 +106,7 @@ function htmlToStructuredTextWithImages(rawHtml: string): string {
     }
   );
 
-  // Preserve Word auto-numbered (<ol>) lists (both 1,2,3 and A,B,C,D)
+  // Preserve Word auto-numbered (<ol>) lists (top-level 1,2,3 and nested/lettered A,B,C,D)
   type ListFrame = { kind: 'ol' | 'ul'; type: string; count: number };
   const stack: ListFrame[] = [];
   html = html.replace(
@@ -92,7 +127,6 @@ function htmlToStructuredTextWithImages(rawHtml: string): string {
         return '\n';
       }
 
-      // <li> or </li>
       if (closing) {
         return '\n';
       }
@@ -102,7 +136,8 @@ function htmlToStructuredTextWithImages(rawHtml: string): string {
       }
       top.count += 1;
       let label = `${top.count}. `;
-      if (top.type === 'A' || top.type === 'a') {
+      const olDepth = stack.filter((s) => s.kind === 'ol').length;
+      if (top.type === 'A' || top.type === 'a' || (olDepth >= 2 && top.count <= 5)) {
         const idx = top.count - 1;
         if (idx >= 0 && idx < 26) {
           label = `${String.fromCharCode(65 + idx)}. `;
@@ -112,15 +147,34 @@ function htmlToStructuredTextWithImages(rawHtml: string): string {
     }
   );
 
-  // Structural line breaks and table cells
+  // Structural line breaks (use \n for table cells so cell lines aren't squashed together)
   html = html
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|h[1-6]|tr|blockquote|section|article)>/gi, '\n')
-    .replace(/<\/(?:td|th)>/gi, ' ');
+    .replace(/<\/(?:p|div|h[1-6]|tr|td|th|blockquote|section|article)>/gi, '\n');
 
-  // Remove remaining HTML tags and decode entities
-  const plain = decodeHtmlEntities(html.replace(/<[^>]+>/g, ''));
-  return plain;
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '));
+}
+
+function splitInlineExamTokens(line: string): string[] {
+  let work = line.replace(
+    /\s+((?:kunci(?:\s+jawaban)?|jawaban(?:\s+benar)?|rubrik)\s*[:=-]\s*.+)$/i,
+    '\n$1'
+  );
+  const markerMatches = work.match(/(?:^|\s)\(?[A-Da-d][.)]\s+\S/g);
+  if (markerMatches && markerMatches.length >= 2) {
+    work = work.replace(/\s+(?=\(?[A-Da-d][.)]\s+\S)/g, '\n');
+  } else {
+    const qPlusOpt = work.match(
+      /^(?:soal\s*(?:no\.?|nomor)?\s*)?\d{1,3}\s*[.)]\s*.+\s+\(?[A-Da-d][.)]\s+\S/i
+    );
+    if (qPlusOpt) {
+      work = work.replace(/\s+(?=\(?[A-Da-d][.)]\s+\S)/g, '\n');
+    }
+  }
+  return work
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
@@ -191,39 +245,58 @@ function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
     current = null;
   };
 
-  // Regexes for Indonesian exam formatting
-  const questionStartRe = /^(?:soal\s*(?:no\.?|nomor)?\s*)?(\d{1,3})\s*[.)]\s+(.+)$/i;
-  const questionStartNumOnlyRe = /^(?:soal\s*(?:no\.?|nomor)?\s*)?(\d{1,3})\s*[.)]\s*$/i;
-  const optionRe = /^\(?([A-Da-d])\s*[.)]\s+(.+)$/;
-  const answerRe = /^(?:kunci(?:\s+jawaban)?|jawaban|rubrik)\s*[:=-]\s*(.+)$/i;
+  const questionStartRe = /^(?:soal\s*(?:no\.?|nomor)?\s*|\(?\s*)?(\d{1,3})\s*[.)]\s*(.+)$/i;
+  const questionStartNumOnlyRe =
+    /^(?:soal\s*(?:no\.?|nomor)?\s*|\(?\s*)?(\d{1,3})\s*[.)]\s*$/i;
+  const optionRe = /^\(?([A-Da-d])\s*[.):]\s*(.+)$/;
+  const answerRe = /^(?:kunci(?:\s+jawaban)?|jawaban(?:\s+benar)?|rubrik)\s*[:=-]\s*(.+)$/i;
   const pointsRe = /^(?:bobot|poin|skor)\s*[:=-]\s*(\d+)/i;
   const imgTokenRe = /__IMG_TOKEN__(.+?)__END_IMG__/g;
   const listPrefixRe = /^@@LIST_PREFIX__(.+?)@@/;
 
+  // First pass: resolve list prefixes & inline splits without breaking image tokens
+  const resolvedLines: Array<{ text: string; images: string[] }> = [];
   for (const rawLine of rawLines) {
     const lineImages: string[] = [];
     let line = rawLine
       .replace(imgTokenRe, (_m, src: string) => {
         if (isUsableImageSrc(src)) {
-          lineImages.push(src);
+          lineImages.push(src.replace(/\s+/g, ''));
         }
         return ' ';
       })
       .replace(/\s+/g, ' ')
       .trim();
 
-    // Resolve optional list prefix from Word <ol>
     const listPrefixMatch = line.match(listPrefixRe);
     if (listPrefixMatch) {
       const prefix = listPrefixMatch[1];
       const remainder = line.slice(listPrefixMatch[0].length).trim();
       const alreadyHasPrefix =
         /^(?:soal\s*(?:no\.?|nomor)?\s*)?\d{1,3}\s*[.)]\s*/i.test(remainder) ||
-        /^\(?[A-Da-d]\s*[.)]\s+/.test(remainder);
+        /^\(?[A-Da-d]\s*[.):]\s*/.test(remainder);
       line = alreadyHasPrefix ? remainder : `${prefix}${remainder}`.trim();
     }
 
-    // Pure image line (e.g. an image paragraph inside a question)
+    if (!line) {
+      if (lineImages.length > 0) {
+        resolvedLines.push({ text: '', images: lineImages });
+      }
+      continue;
+    }
+
+    const parts = splitInlineExamTokens(line);
+    parts.forEach((part, idx) => {
+      resolvedLines.push({
+        text: part,
+        images: idx === 0 ? lineImages : [],
+      });
+    });
+  }
+
+  for (const entry of resolvedLines) {
+    const { text: line, images: lineImages } = entry;
+
     if (!line && lineImages.length > 0) {
       if (current && !current.imageUrl) {
         current.imageUrl = lineImages[0];
@@ -233,10 +306,14 @@ function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
 
     if (!line) continue;
 
-    // Check explicit question start
     const qMatch = line.match(questionStartRe);
+    const qNum = qMatch ? Number(qMatch[1]) : 0;
     const qNumOnlyMatch = !qMatch ? line.match(questionStartNumOnlyRe) : null;
-    if (qMatch || qNumOnlyMatch) {
+    const isLikelyQ =
+      (qMatch && qNum >= 1 && qNum <= 250 && qMatch[2].trim().length > 0) ||
+      Boolean(qNumOnlyMatch);
+
+    if (isLikelyQ) {
       flushCurrent();
       let promptText = qMatch ? qMatch[2].trim() : '';
       let explicitType: QuestionType | null = null;
@@ -268,10 +345,7 @@ function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
       continue;
     }
 
-    if (!current) {
-      // Ignore header lines/logos before Question 1 (e.g. "UJIAN SEKOLAH SMP")
-      continue;
-    }
+    if (!current) continue;
 
     if (lineImages.length > 0 && !current.imageUrl) {
       current.imageUrl = lineImages[0];
@@ -294,7 +368,7 @@ function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
     const optMatch = line.match(optionRe);
     if (optMatch) {
       const idx = ['A', 'B', 'C', 'D'].indexOf(optMatch[1].toUpperCase());
-      if (idx !== -1) {
+      if (idx !== -1 && optMatch[2].trim().length > 0) {
         current.hasAnyOption = true;
         current.activeOptionIdx = idx;
         current.options[idx] = optMatch[2].trim();
@@ -302,7 +376,6 @@ function parseLinesToQuestions(rawText: string): ParsedQuestionDraft[] {
       }
     }
 
-    // Continuation line
     if (current.activeOptionIdx !== null) {
       current.options[current.activeOptionIdx] =
         `${current.options[current.activeOptionIdx]} ${line}`.trim();
@@ -332,35 +405,57 @@ function cellToString(val: ExcelJS.CellValue): string {
   return '';
 }
 
+function looksLikeQuestionHeader(row: string[]): boolean {
+  const nonEmpty = row.map((c) => c.toLowerCase().trim()).filter(Boolean);
+  if (nonEmpty.length < 2) return false;
+  const hasPromptCol = nonEmpty.some(
+    (c) => c.includes('pertanyaan') || c.includes('soal') || c.includes('question')
+  );
+  const hasMetaCol = nonEmpty.some(
+    (c) =>
+      c.includes('opsi') ||
+      c.includes('pilihan') ||
+      c.includes('jawaban') ||
+      c.includes('kunci') ||
+      c.includes('rubrik') ||
+      c.includes('jenis') ||
+      c.includes('tipe') ||
+      c.includes('bobot') ||
+      c.includes('poin') ||
+      c === 'a' ||
+      c === 'b'
+  );
+  const joined = nonEmpty.join(' ');
+  return (hasPromptCol && hasMetaCol) || (joined.includes('opsi a') && joined.includes('opsi b'));
+}
+
 function parseSpreadsheetRows(rows: string[][]): ParsedQuestionDraft[] {
   if (rows.length === 0) return [];
 
-  let startIdx = 0;
+  let headerIdx = -1;
+  for (let i = 0; i < Math.min(8, rows.length); i++) {
+    if (looksLikeQuestionHeader(rows[i])) {
+      headerIdx = i;
+      break;
+    }
+  }
+
   const headerMap: Record<string, number> = {};
-  const firstRowLower = rows[0].map((c) => c.toLowerCase().trim());
-
-  const hasHeader = firstRowLower.some(
-    (c) =>
-      c.includes('pertanyaan') ||
-      c.includes('soal') ||
-      c.includes('question') ||
-      c.includes('jenis') ||
-      c.includes('opsi')
-  );
-
-  if (hasHeader) {
-    startIdx = 1;
-    firstRowLower.forEach((col, i) => {
-      if (col.includes('jenis') || col.includes('tipe') || col === 'type') headerMap.type = i;
+  if (headerIdx !== -1) {
+    rows[headerIdx].forEach((rawCol, i) => {
+      const col = rawCol.toLowerCase().trim();
+      if (!col) return;
+      if (col === 'no' || col === 'nomor' || col === 'no.') headerMap.no = i;
+      else if (col.includes('jenis') || col.includes('tipe') || col === 'type') headerMap.type = i;
       else if (col.includes('pertanyaan') || col.includes('soal') || col.includes('question'))
         headerMap.prompt = i;
-      else if (col === 'a' || col.includes('opsi a') || col.includes('pilihan a'))
+      else if (col === 'a' || col.includes('opsi a') || col.includes('pilihan a') || col.includes('jawaban a'))
         headerMap.optA = i;
-      else if (col === 'b' || col.includes('opsi b') || col.includes('pilihan b'))
+      else if (col === 'b' || col.includes('opsi b') || col.includes('pilihan b') || col.includes('jawaban b'))
         headerMap.optB = i;
-      else if (col === 'c' || col.includes('opsi c') || col.includes('pilihan c'))
+      else if (col === 'c' || col.includes('opsi c') || col.includes('pilihan c') || col.includes('jawaban c'))
         headerMap.optC = i;
-      else if (col === 'd' || col.includes('opsi d') || col.includes('pilihan d'))
+      else if (col === 'd' || col.includes('opsi d') || col.includes('pilihan d') || col.includes('jawaban d'))
         headerMap.optD = i;
       else if (
         col.includes('kunci') ||
@@ -376,21 +471,41 @@ function parseSpreadsheetRows(rows: string[][]): ParsedQuestionDraft[] {
     });
   }
 
+  const startIdx = headerIdx !== -1 ? headerIdx + 1 : 0;
   const parsed: ParsedQuestionDraft[] = [];
 
   for (let r = startIdx; r < rows.length; r++) {
-    const row = rows[r];
-    if (!row || row.every((c) => !c.trim())) continue;
+    const row = rows[r].map((c) => (c ?? '').trim());
+    if (!row.some(Boolean)) continue;
+    if (looksLikeQuestionHeader(row)) continue;
 
-    const rawType = (headerMap.type !== undefined ? row[headerMap.type] : row[0]) || '';
-    const prompt = (headerMap.prompt !== undefined ? row[headerMap.prompt] : row[1]) || '';
-    const optA = (headerMap.optA !== undefined ? row[headerMap.optA] : row[2]) || '';
-    const optB = (headerMap.optB !== undefined ? row[headerMap.optB] : row[3]) || '';
-    const optC = (headerMap.optC !== undefined ? row[headerMap.optC] : row[4]) || '';
-    const optD = (headerMap.optD !== undefined ? row[headerMap.optD] : row[5]) || '';
-    const answer = (headerMap.answer !== undefined ? row[headerMap.answer] : row[6]) || '';
-    const rawPts = (headerMap.points !== undefined ? row[headerMap.points] : row[7]) || '';
-    const rawImage = (headerMap.image !== undefined ? row[headerMap.image] : row[8]) || '';
+    const effectiveRow =
+      headerIdx === -1 && row.length >= 3 && /^\d{1,3}\.?$/.test(row[0])
+        ? row.slice(1)
+        : row;
+
+    const rawType =
+      headerMap.type !== undefined
+        ? row[headerMap.type] || ''
+        : headerIdx === -1
+        ? effectiveRow[0] || ''
+        : '';
+    const prompt =
+      headerMap.prompt !== undefined ? row[headerMap.prompt] || '' : effectiveRow[1] || '';
+    const optA =
+      headerMap.optA !== undefined ? row[headerMap.optA] || '' : effectiveRow[2] || '';
+    const optB =
+      headerMap.optB !== undefined ? row[headerMap.optB] || '' : effectiveRow[3] || '';
+    const optC =
+      headerMap.optC !== undefined ? row[headerMap.optC] || '' : effectiveRow[4] || '';
+    const optD =
+      headerMap.optD !== undefined ? row[headerMap.optD] || '' : effectiveRow[5] || '';
+    const answer =
+      headerMap.answer !== undefined ? row[headerMap.answer] || '' : effectiveRow[6] || '';
+    const rawPts =
+      headerMap.points !== undefined ? row[headerMap.points] || '' : effectiveRow[7] || '';
+    const rawImage =
+      headerMap.image !== undefined ? row[headerMap.image] || '' : effectiveRow[8] || '';
 
     const finalPrompt =
       headerMap.prompt !== undefined
@@ -417,7 +532,7 @@ function parseSpreadsheetRows(rows: string[][]): ParsedQuestionDraft[] {
         ? 20
         : 10;
 
-    const imageUrl = isUsableImageSrc(rawImage) ? rawImage.trim() : undefined;
+    const imageUrl = isUsableImageSrc(rawImage) ? rawImage.replace(/\s+/g, '').trim() : undefined;
 
     if (isEssay) {
       parsed.push({
@@ -450,28 +565,79 @@ function parseSpreadsheetRows(rows: string[][]): ParsedQuestionDraft[] {
   return parsed;
 }
 
+function parseCsvTextToRows(text: string): string[][] {
+  const lines = text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.map((line) => {
+    const delimiter =
+      line.includes(';') && !line.includes(',')
+        ? ';'
+        : line.includes('\t')
+        ? '\t'
+        : ',';
+    const cols: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === delimiter && !inQuotes) {
+        cols.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cols.push(cur.trim());
+    return cols;
+  });
+}
+
 async function parseDocxWithImages(buffer: Buffer): Promise<ParsedQuestionDraft[]> {
   const { value: html } = await mammoth.convertToHtml(
     { buffer },
     {
       convertImage: mammoth.images.imgElement(async (image) => {
-        const mime = (image.contentType || '').toLowerCase();
-        if (!SUPPORTED_RASTER_MIME.has(mime)) {
+        try {
+          const mime = (image.contentType || '').toLowerCase();
+          if (!SUPPORTED_RASTER_MIME.has(mime)) {
+            return { src: '' };
+          }
+          const b64 = await image.readAsBase64String();
+          return {
+            src: `data:${mime};base64,${b64}`,
+          };
+        } catch {
           return { src: '' };
         }
-        const b64 = await image.readAsBase64String();
-        return {
-          src: `data:${mime};base64,${b64}`,
-        };
       }),
     }
   );
+
+  // Check if the Word doc contains a spreadsheet-style question table
+  const tables = extractHtmlTables(html);
+  for (const tbl of tables) {
+    if (tbl.some((row) => looksLikeQuestionHeader(row))) {
+      const fromTable = parseSpreadsheetRows(tbl);
+      if (fromTable.length > 0) return fromTable;
+    }
+  }
+
   const structured = htmlToStructuredTextWithImages(html);
   const questions = parseLinesToQuestions(structured);
   if (questions.length > 0) {
     return questions;
   }
-  // Fallback to raw text if HTML list structure produced nothing
+
   const { value: rawText } = await mammoth.extractRawText({ buffer });
   return parseLinesToQuestions(rawText);
 }
@@ -481,20 +647,19 @@ export async function parseQuestionsFromFile(
   filename: string
 ): Promise<ParsedQuestionDraft[]> {
   const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  const isZipMagic =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
 
   if (ext === 'docx') {
     return parseDocxWithImages(buffer);
   }
 
   if (ext === 'doc') {
-    // Some .doc files exported from web/Word are actually ZIP (.docx) or HTML
-    const isZipDocx =
-      buffer.length >= 4 &&
-      buffer[0] === 0x50 &&
-      buffer[1] === 0x4b &&
-      buffer[2] === 0x03 &&
-      buffer[3] === 0x04;
-    if (isZipDocx) {
+    if (isZipMagic) {
       return parseDocxWithImages(buffer);
     }
     const headText = buffer.subarray(0, 512).toString('utf8').toLowerCase();
@@ -504,58 +669,72 @@ export async function parseQuestionsFromFile(
       headText.includes('<table') ||
       headText.includes('<p')
     ) {
-      const structured = htmlToStructuredTextWithImages(buffer.toString('utf8'));
-      return parseLinesToQuestions(structured);
+      const html = buffer.toString('utf8');
+      for (const tbl of extractHtmlTables(html)) {
+        if (tbl.some((row) => looksLikeQuestionHeader(row))) {
+          const parsed = parseSpreadsheetRows(tbl);
+          if (parsed.length > 0) return parsed;
+        }
+      }
+      return parseLinesToQuestions(htmlToStructuredTextWithImages(html));
     }
     throw new Error(
-      'File .doc format lama (Word 97–2003) tidak mendukung ekstraksi gambar langsung. Simpan ulang file menjadi .docx (File → Simpan Sebagai → Word Document .docx) lalu unggah kembali.'
+      'File .doc format lama (Word 97–2003) tidak mendukung ekstraksi langsung. Simpan ulang file menjadi .docx (File → Simpan Sebagai → Word Document .docx) lalu unggah kembali.'
     );
   }
 
   if (ext === 'pdf') {
     const result = await extractText(new Uint8Array(buffer), { mergePages: true });
     const text = Array.isArray(result.text) ? result.text.join('\n') : result.text;
-    return parseLinesToQuestions(text || '');
+    const cleanText = (text || '').trim();
+    if (!cleanText) {
+      throw new Error(
+        'PDF tidak memiliki teks yang bisa dibaca (kemungkinan PDF hasil scan/gambar). Simpan ke Word (.docx) atau Excel (.xlsx) lalu unggah kembali.'
+      );
+    }
+    return parseLinesToQuestions(cleanText);
   }
 
-  if (ext === 'xlsx') {
+  if (ext === 'xlsx' || (ext === 'xls' && isZipMagic)) {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
-    const sheet = workbook.worksheets[0];
-    if (!sheet) return [];
-    const rows: string[][] = [];
-    sheet.eachRow((row) => {
-      const vals = (row.values as ExcelJS.CellValue[]).slice(1).map(cellToString);
-      rows.push(vals);
-    });
-    return parseSpreadsheetRows(rows);
+    for (const sheet of workbook.worksheets) {
+      const rows: string[][] = [];
+      sheet.eachRow((row) => {
+        const maxCols = Math.max(row.cellCount, sheet.columnCount, 9);
+        const vals: string[] = [];
+        for (let c = 1; c <= maxCols; c++) {
+          vals.push(cellToString(row.getCell(c).value));
+        }
+        if (vals.some((v) => v.length > 0)) {
+          rows.push(vals);
+        }
+      });
+      const parsed = parseSpreadsheetRows(rows);
+      if (parsed.length > 0) return parsed;
+    }
+    return [];
   }
 
-  if (ext === 'csv') {
-    const text = buffer.toString('utf8');
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const rows = lines.map((line) => {
-      const cols: string[] = [];
-      let cur = '';
-      let inQuotes = false;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (ch === '"') {
-          inQuotes = !inQuotes;
-        } else if ((ch === ',' || ch === ';') && !inQuotes) {
-          cols.push(cur.trim());
-          cur = '';
-        } else {
-          cur += ch;
-        }
+  if (ext === 'xls') {
+    const head = buffer.subarray(0, 512).toString('utf8').toLowerCase();
+    if (head.includes('<html') || head.includes('<table')) {
+      const html = buffer.toString('utf8');
+      for (const tbl of extractHtmlTables(html)) {
+        const parsed = parseSpreadsheetRows(tbl);
+        if (parsed.length > 0) return parsed;
       }
-      cols.push(cur.trim());
-      return cols;
-    });
-    return parseSpreadsheetRows(rows);
+    }
+    throw new Error(
+      'Format .xls lama (Excel 97–2003) belum didukung. Simpan ulang file menjadi .xlsx atau .csv lalu unggah kembali.'
+    );
+  }
+
+  if (ext === 'csv' || ext === 'txt') {
+    const text = buffer.toString('utf8');
+    const fromSheet = parseSpreadsheetRows(parseCsvTextToRows(text));
+    if (fromSheet.length > 0) return fromSheet;
+    return parseLinesToQuestions(text);
   }
 
   throw new Error(
