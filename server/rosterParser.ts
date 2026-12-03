@@ -427,7 +427,7 @@ function parseStudentLines(lines: string[]): ParsedStudentDraft[] {
     }
 
     let kelas = 'IX A';
-    let ruang = 'Lab Komputer 1';
+    let ruang = 'Belum Diatur';
     const kelasMatch = rest.match(/\b(VII|VIII|IX|7|8|9)\s*[-.]?\s*([A-Z])?\b/i);
     if (kelasMatch && kelasMatch.index !== undefined) {
       const gradeRaw = kelasMatch[1].toUpperCase();
@@ -641,32 +641,28 @@ export async function parseTeachersFromFile(
 
 export async function buildExcelStudentTemplate(): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet('Template Data Siswa');
+  const sheet = workbook.addWorksheet('Template Siswa Per Rombel');
 
   sheet.columns = [
     { header: 'NISN', key: 'nisn', width: 16 },
-    { header: 'Nama Lengkap', key: 'nama', width: 32 },
-    { header: 'Kelas', key: 'kelas', width: 12 },
-    { header: 'Ruang', key: 'ruang', width: 20 },
-    { header: 'JK (L/P)', key: 'jk', width: 10 },
-    { header: 'Kode Unik (Opsional)', key: 'kode', width: 22 },
+    { header: 'Nama Lengkap', key: 'nama', width: 36 },
+    { header: 'JK (L/P)', key: 'jk', width: 12 },
   ];
 
   sheet.addRow({
     nisn: '0094812091',
     nama: 'Dina Kartika Sari',
-    kelas: 'IX A',
-    ruang: 'Lab Komputer 1',
     jk: 'P',
-    kode: '',
   });
   sheet.addRow({
     nisn: '0094812092',
     nama: 'Galih Prakoso',
-    kelas: 'IX B',
-    ruang: 'Lab Komputer 2',
     jk: 'L',
-    kode: '',
+  });
+  sheet.addRow({
+    nisn: '0094812093',
+    nama: 'Siti Nurhaliza',
+    jk: 'P',
   });
 
   const arrayBuf = await workbook.xlsx.writeBuffer();

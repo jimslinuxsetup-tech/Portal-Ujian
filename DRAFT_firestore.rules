@@ -120,13 +120,20 @@ service cloud.firestore {
 
     function isValidExamSession(data) {
       return data.keys().hasAll(['id', 'name', 'date', 'startTime', 'endTime', 'room', 'active', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'date', 'startTime', 'endTime', 'room', 'notes', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'examName', 'name', 'date', 'startTime', 'endTime', 'room', 'roomPlan', 'gradeLevel', 'notes', 'active', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
+        (!('examName' in data) || (data.examName is string && data.examName.size() <= 120)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.date is string && data.date.size() >= 4 && data.date.size() <= 20 &&
         data.startTime is string && data.startTime.size() >= 3 && data.startTime.size() <= 10 &&
         data.endTime is string && data.endTime.size() >= 3 && data.endTime.size() <= 10 &&
-        data.room is string && data.room.size() >= 1 && data.room.size() <= 60 &&
+        data.room is string && data.room.size() >= 1 && data.room.size() <= 120 &&
+        (!('roomPlan' in data) || (
+          data.roomPlan is list &&
+          data.roomPlan.size() <= 20 &&
+          (data.roomPlan.size() == 0 || data.roomPlan[0] is map)
+        )) &&
+        (!('gradeLevel' in data) || (data.gradeLevel in ['VII', 'VIII', 'IX', 'SEMUA'])) &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 200)) &&
         data.active is bool &&
         data.createdAt is timestamp &&
@@ -146,7 +153,7 @@ service cloud.firestore {
         (!('sessionDate' in data) || (data.sessionDate is string && data.sessionDate.size() <= 20)) &&
         (!('startTime' in data) || (data.startTime is string && data.startTime.size() <= 10)) &&
         (!('endTime' in data) || (data.endTime is string && data.endTime.size() <= 10)) &&
-        (!('room' in data) || (data.room is string && data.room.size() <= 60)) &&
+        (!('room' in data) || (data.room is string && data.room.size() <= 120)) &&
         data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 180 &&
         data.maxViolations is int && data.maxViolations >= 1 && data.maxViolations <= 10 &&
         data.showScoreToStudent is bool &&

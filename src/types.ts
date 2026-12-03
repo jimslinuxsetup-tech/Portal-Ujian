@@ -91,13 +91,22 @@ export interface ParsedTeacherDraft {
   subject: string;
 }
 
+export interface SessionRoomAllocation {
+  room: string;
+  classes: string[];
+  studentCount: number;
+}
+
 export interface ExamSession {
   id: string;
+  examName?: string;
   name: string;
   date: string;
   startTime: string;
   endTime: string;
   room: string;
+  roomPlan?: SessionRoomAllocation[];
+  gradeLevel?: 'VII' | 'VIII' | 'IX' | 'SEMUA';
   notes?: string;
   active: boolean;
 }

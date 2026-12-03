@@ -281,12 +281,13 @@ export function buildQuestionTemplateXlsxBytes(): Uint8Array {
 
 export function buildStudentTemplateXlsxBytes(): Uint8Array {
   return buildXlsxBytes(
-    'Template Data Siswa',
-    [16, 32, 12, 20, 10, 22],
+    'Template Siswa Per Rombel',
+    [16, 36, 12],
     [
-      ['NISN', 'Nama Lengkap', 'Kelas', 'Ruang', 'JK (L/P)', 'Kode Unik (Opsional)'],
-      ['0094812091', 'Dina Kartika Sari', 'IX A', 'Lab Komputer 1', 'P', ''],
-      ['0094812092', 'Galih Prakoso', 'IX B', 'Lab Komputer 2', 'L', ''],
+      ['NISN', 'Nama Lengkap', 'JK (L/P)'],
+      ['0094812091', 'Dina Kartika Sari', 'P'],
+      ['0094812092', 'Galih Prakoso', 'L'],
+      ['0094812093', 'Siti Nurhaliza', 'P'],
     ]
   );
 }
@@ -1253,6 +1254,20 @@ function looksLikeStudentHeader(row: string[]): boolean {
   );
 }
 
+function isGenderToken(val: string): boolean {
+  const c = val.trim().toUpperCase();
+  return (
+    c === 'L' ||
+    c === 'P' ||
+    c === 'LK' ||
+    c === 'PR' ||
+    c === 'W' ||
+    c === 'F' ||
+    c.startsWith('LAKI') ||
+    c.startsWith('PEREMPUAN')
+  );
+}
+
 export function parseStudentRowsClient(rows: string[][]): ParsedStudentDraft[] {
   if (rows.length === 0) return [];
 
@@ -1298,8 +1313,8 @@ export function parseStudentRowsClient(rows: string[][]): ParsedStudentDraft[] {
 
     let nisn = '';
     let nama = '';
-    let kelas = 'IX A';
-    let ruang = 'Lab Komputer 1';
+    let kelas = '';
+    let ruang = 'Belum Diatur';
     let jkRaw = 'L';
     let kodeUnik = '';
 
@@ -1320,21 +1335,23 @@ export function parseStudentRowsClient(rows: string[][]): ParsedStudentDraft[] {
       const nisnIdx = cells.findIndex(
         (c) => /^\d{6,15}$/.test(c.replace(/\D/g, '')) && !/[a-zA-Z]{2,}/.test(c)
       );
-      if (nisnIdx !== -1) {
-        nisn = normalizeNisn(cells[nisnIdx]);
-        const remaining = cells.filter((_, idx) => idx !== nisnIdx);
-        nama = remaining[0] || '';
-        if (remaining[1]) kelas = remaining[1];
-        if (remaining[2]) ruang = remaining[2];
-        if (remaining[3]) jkRaw = remaining[3];
-        if (remaining[4]) kodeUnik = remaining[4];
-      } else {
-        nisn = normalizeNisn(cells[0] || '');
-        nama = cells[1] || '';
-        if (cells[2]) kelas = cells[2];
-        if (cells[3]) ruang = cells[3];
-        if (cells[4]) jkRaw = cells[4];
-        if (cells[5]) kodeUnik = cells[5];
+      const ordered =
+        nisnIdx !== -1
+          ? [cells[nisnIdx], ...cells.filter((_, idx) => idx !== nisnIdx)]
+          : cells;
+      nisn = normalizeNisn(ordered[0] || '');
+      nama = ordered[1] || '';
+      const rest = ordered.slice(2).filter(Boolean);
+      for (const item of rest) {
+        if (isGenderToken(item)) {
+          jkRaw = item;
+        } else if (!kelas) {
+          kelas = item;
+        } else if (ruang === 'Belum Diatur') {
+          ruang = item;
+        } else if (!kodeUnik) {
+          kodeUnik = item;
+        }
       }
     }
 
@@ -1351,7 +1368,7 @@ export function parseStudentRowsClient(rows: string[][]): ParsedStudentDraft[] {
       nisn,
       nama: nama.slice(0, 80),
       kelas: (kelas.trim() || 'IX A').slice(0, 20),
-      ruang: (ruang.trim() || 'Lab Komputer 1').slice(0, 40),
+      ruang: (ruang.trim() || 'Belum Diatur').slice(0, 40),
       jenisKelamin: normalizeGender(jkRaw),
       ...(cleanCode.length >= 4 ? { kodeUnik: cleanCode } : {}),
     });
@@ -1410,7 +1427,7 @@ function parseStudentLinesClient(lines: string[]): ParsedStudentDraft[] {
     }
 
     let kelas = 'IX A';
-    let ruang = 'Lab Komputer 1';
+    let ruang = 'Belum Diatur';
     const kelasMatch = rest.match(/\b(VII|VIII|IX|7|8|9)\s*[-.]?\s*([A-Z])?\b/i);
     if (kelasMatch && kelasMatch.index !== undefined) {
       const gradeRaw = kelasMatch[1].toUpperCase();

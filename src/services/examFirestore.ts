@@ -1158,13 +1158,27 @@ export async function loadAdminOverviewOnce(role: StaffRole = 'developer'): Prom
       })
       .map((d) => {
         const data = d.data();
+        const rawPlan = Array.isArray(data.roomPlan)
+          ? (data.roomPlan as Array<Record<string, unknown>>).map((item) => ({
+              room: String(item.room ?? ''),
+              classes: Array.isArray(item.classes)
+                ? item.classes.map((c) => String(c))
+                : [],
+              studentCount: Number(item.studentCount ?? 0),
+            }))
+          : undefined;
         return {
           id: String(data.id),
+          examName: typeof data.examName === 'string' ? data.examName : undefined,
           name: String(data.name),
           date: String(data.date),
           startTime: String(data.startTime),
           endTime: String(data.endTime),
           room: String(data.room),
+          ...(rawPlan && rawPlan.length > 0 ? { roomPlan: rawPlan } : {}),
+          ...(typeof data.gradeLevel === 'string'
+            ? { gradeLevel: data.gradeLevel as 'VII' | 'VIII' | 'IX' | 'SEMUA' }
+            : {}),
           notes: typeof data.notes === 'string' ? data.notes : '',
           active: Boolean(data.active),
         };
@@ -1378,13 +1392,22 @@ export async function adminImportStudentsBulk(
     jenisKelamin?: string;
     kodeUnik?: string;
     pin?: string;
-  }>
+  }>,
+  options?: {
+    overrideKelas?: string;
+    defaultKelas?: string;
+    defaultRuang?: string;
+  }
 ): Promise<{ added: number; skipped: number }> {
   const existingSnap = await getDocs(collection(db, 'students'));
   const existingNisn = new Set(existingSnap.docs.map((d) => String(d.data().nisn)));
   const existingCodes = new Set(
     existingSnap.docs.map((d) => String(d.data().kodeUnik ?? d.data().pin ?? '').toUpperCase())
   );
+
+  const forcedKelas = options?.overrideKelas?.trim().slice(0, 20) || '';
+  const fallbackKelas = options?.defaultKelas?.trim().slice(0, 20) || 'IX A';
+  const fallbackRuang = options?.defaultRuang?.trim().slice(0, 40) || 'Belum Diatur';
 
   let added = 0;
   let skipped = 0;
@@ -1401,8 +1424,8 @@ export async function adminImportStudentsBulk(
       }
       existingNisn.add(cleanNisn);
       const id = generateId('stu');
-      const kelas = (r.kelas?.trim() || 'IX A').slice(0, 20);
-      const ruang = (r.ruang?.trim() || 'Lab Komputer 1').slice(0, 40);
+      const kelas = (forcedKelas || r.kelas?.trim() || fallbackKelas).slice(0, 20);
+      const ruang = (r.ruang?.trim() || fallbackRuang).slice(0, 40);
       const jk = r.jenisKelamin === 'P' ? 'P' : 'L';
       let code = (r.kodeUnik || r.pin || '')
         .trim()
@@ -1714,23 +1737,38 @@ export async function adminDeleteTeacher(teacherUid: string): Promise<void> {
 }
 
 export async function adminCreateSession(input: {
+  examName?: string;
   name: string;
   date: string;
   startTime: string;
   endTime: string;
   room: string;
+  roomPlan?: Array<{ room: string; classes: string[]; studentCount: number }>;
+  gradeLevel?: 'VII' | 'VIII' | 'IX' | 'SEMUA';
   notes?: string;
   active?: boolean;
 }): Promise<string> {
   const id = generateId('sesi');
+  const cleanPlan = (input.roomPlan ?? [])
+    .slice(0, 20)
+    .map((p) => ({
+      room: p.room.trim().slice(0, 40),
+      classes: p.classes.slice(0, 30).map((c) => c.trim().slice(0, 20)),
+      studentCount: Math.max(0, Math.round(Number(p.studentCount) || 0)),
+    }))
+    .filter((p) => p.room.length > 0);
+  const cleanExamName = input.examName?.trim().slice(0, 120);
   try {
     await setDoc(doc(db, 'examSessions', id), {
       id,
+      ...(cleanExamName ? { examName: cleanExamName } : {}),
       name: input.name.trim().slice(0, 80),
       date: input.date.trim().slice(0, 20),
       startTime: input.startTime.trim().slice(0, 10),
       endTime: input.endTime.trim().slice(0, 10),
-      room: input.room.trim().slice(0, 60) || 'Semua Ruang',
+      room: input.room.trim().slice(0, 120) || 'Semua Ruang',
+      ...(cleanPlan.length > 0 ? { roomPlan: cleanPlan } : {}),
+      ...(input.gradeLevel ? { gradeLevel: input.gradeLevel } : {}),
       notes: (input.notes ?? '').trim().slice(0, 200),
       active: input.active ?? true,
       createdAt: serverTimestamp(),
@@ -1746,13 +1784,30 @@ export async function adminUpdateSession(
   session: ExamSession,
   patch: Partial<Omit<ExamSession, 'id'>>
 ): Promise<void> {
+  const nextExamName =
+    patch.examName !== undefined ? patch.examName.trim().slice(0, 120) : session.examName;
+  const nextRoomPlanRaw = patch.roomPlan !== undefined ? patch.roomPlan : session.roomPlan;
+  const cleanPlan = (nextRoomPlanRaw ?? [])
+    .slice(0, 20)
+    .map((p) => ({
+      room: p.room.trim().slice(0, 40),
+      classes: p.classes.slice(0, 30).map((c) => c.trim().slice(0, 20)),
+      studentCount: Math.max(0, Math.round(Number(p.studentCount) || 0)),
+    }))
+    .filter((p) => p.room.length > 0);
+  const nextGradeLevel =
+    patch.gradeLevel !== undefined ? patch.gradeLevel : session.gradeLevel;
+
   try {
     await updateDoc(doc(db, 'examSessions', session.id), {
+      ...(nextExamName ? { examName: nextExamName } : {}),
       name: (patch.name ?? session.name).trim().slice(0, 80),
       date: (patch.date ?? session.date).trim().slice(0, 20),
       startTime: (patch.startTime ?? session.startTime).trim().slice(0, 10),
       endTime: (patch.endTime ?? session.endTime).trim().slice(0, 10),
-      room: (patch.room ?? session.room).trim().slice(0, 60) || 'Semua Ruang',
+      room: (patch.room ?? session.room).trim().slice(0, 120) || 'Semua Ruang',
+      ...(cleanPlan.length > 0 ? { roomPlan: cleanPlan } : {}),
+      ...(nextGradeLevel ? { gradeLevel: nextGradeLevel } : {}),
       notes: (patch.notes ?? session.notes ?? '').trim().slice(0, 200),
       active: typeof patch.active === 'boolean' ? patch.active : session.active,
       updatedAt: serverTimestamp(),
@@ -1768,6 +1823,260 @@ export async function adminDeleteSession(sessionId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `examSessions/${sessionId}`);
   }
+}
+
+export async function adminAssignRoomsToStudents(params: {
+  assignments: Array<{ studentId: string; room: string }>;
+  regenerateCodes?: boolean;
+}): Promise<{ updatedStudents: number; updatedCodes: number }> {
+  if (params.assignments.length === 0) {
+    return { updatedStudents: 0, updatedCodes: 0 };
+  }
+
+  const targetByStudentId = new Map<string, string>();
+  for (const a of params.assignments) {
+    const cleanRoom = a.room.trim().slice(0, 40);
+    if (a.studentId && cleanRoom) {
+      targetByStudentId.set(a.studentId, cleanRoom);
+    }
+  }
+  if (targetByStudentId.size === 0) {
+    return { updatedStudents: 0, updatedCodes: 0 };
+  }
+
+  try {
+    const snap = await getDocs(collection(db, 'students'));
+    const usedCodes = new Set<string>();
+    const docMap = new Map<string, Record<string, unknown>>();
+
+    for (const d of snap.docs) {
+      const data = d.data();
+      docMap.set(d.id, data);
+      const code = String(data.kodeUnik ?? data.pin ?? '').trim().toUpperCase();
+      if (code.length >= 4 && code !== '123456') {
+        usedCodes.add(code);
+      }
+    }
+
+    let updatedStudents = 0;
+    let updatedCodes = 0;
+    let batch = writeBatch(db);
+    let batchCount = 0;
+
+    for (const [stuId, nextRoom] of targetByStudentId.entries()) {
+      const data = docMap.get(stuId);
+      if (!data) continue;
+
+      const currentRoom = String(data.ruang ?? '').trim();
+      const currentCode = String(data.kodeUnik ?? data.pin ?? '').trim().toUpperCase();
+      const oldHash = typeof data.lookupHash === 'string' ? data.lookupHash : '';
+      const kelas = String(data.kelas ?? 'IX A').trim() || 'IX A';
+      const nama = String(data.nama ?? 'Siswa').trim() || 'Siswa';
+      const nisn = String(data.nisn ?? '');
+      const jk = data.jenisKelamin === 'P' ? 'P' : 'L';
+
+      const missingCode = currentCode.length < 4 || currentCode === '123456';
+      const shouldNewCode = Boolean(params.regenerateCodes) || missingCode;
+
+      let nextCode = currentCode;
+      if (shouldNewCode) {
+        if (currentCode) usedCodes.delete(currentCode);
+        do {
+          nextCode = generateStudentUniqueCode(kelas, nama);
+        } while (usedCodes.has(nextCode));
+        usedCodes.add(nextCode);
+        updatedCodes++;
+      }
+
+      const nextHash = await sha256Hex(nextCode);
+      const roomChanged = currentRoom !== nextRoom;
+      const hashChanged = oldHash !== nextHash;
+
+      if (!roomChanged && !shouldNewCode && !hashChanged) {
+        continue;
+      }
+
+      if (oldHash && oldHash !== nextHash) {
+        batch.delete(doc(db, 'studentLookup', oldHash));
+      }
+      batch.update(doc(db, 'students', stuId), {
+        ruang: nextRoom,
+        kodeUnik: nextCode,
+        pin: nextCode,
+        lookupHash: nextHash,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'studentLookup', nextHash), {
+        studentId: stuId,
+        nisn,
+        nama: nama.slice(0, 80),
+        kelas: kelas.slice(0, 20),
+        ruang: nextRoom,
+        jenisKelamin: jk,
+      });
+
+      updatedStudents++;
+      batchCount++;
+
+      if (batchCount >= 40) {
+        await batch.commit();
+        batch = writeBatch(db);
+        batchCount = 0;
+      }
+    }
+
+    if (batchCount > 0) {
+      await batch.commit();
+    }
+
+    return { updatedStudents, updatedCodes };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'students-room-assignment');
+  }
+}
+
+export async function adminSaveSessionSetup(params: {
+  editingSession: ExamSession | null;
+  examName: string;
+  sessionName: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  gradeLevel: 'VII' | 'VIII' | 'IX' | 'SEMUA';
+  maxViolations: number;
+  showScoreToStudent: boolean;
+  notes?: string;
+  active: boolean;
+  materiList: Array<{
+    subject: string;
+    shortName?: string;
+    subjectCode?: string;
+    durationMinutes: number;
+  }>;
+  existingLinkedExams: ExamAdmin[];
+  roomPlan: Array<{ room: string; classes: string[]; studentCount: number }>;
+  studentAssignments: Array<{ studentId: string; room: string }>;
+  regenerateCodes?: boolean;
+}): Promise<{
+  sessionId: string;
+  createdExams: number;
+  updatedExams: number;
+  updatedStudents: number;
+  updatedCodes: number;
+}> {
+  const cleanExamName = params.examName.trim().slice(0, 120);
+  const cleanSessionName = params.sessionName.trim().slice(0, 80);
+  const roomSummary =
+    params.roomPlan
+      .map((r) => r.room.trim())
+      .filter(Boolean)
+      .join(', ')
+      .slice(0, 120) || 'Belum Diatur';
+
+  let sessionId = params.editingSession?.id ?? '';
+  if (params.editingSession) {
+    await adminUpdateSession(params.editingSession, {
+      examName: cleanExamName,
+      name: cleanSessionName,
+      date: params.date,
+      startTime: params.startTime,
+      endTime: params.endTime,
+      room: roomSummary,
+      roomPlan: params.roomPlan,
+      gradeLevel: params.gradeLevel,
+      notes: params.notes ?? '',
+      active: params.active,
+    });
+  } else {
+    sessionId = await adminCreateSession({
+      examName: cleanExamName,
+      name: cleanSessionName,
+      date: params.date,
+      startTime: params.startTime,
+      endTime: params.endTime,
+      room: roomSummary,
+      roomPlan: params.roomPlan,
+      gradeLevel: params.gradeLevel,
+      notes: params.notes ?? '',
+      active: params.active,
+    });
+  }
+
+  let createdExams = 0;
+  let updatedExams = 0;
+
+  // 1. Update already-linked exams in this session with latest schedule, gradeLevel, violations, score visibility
+  for (const ex of params.existingLinkedExams) {
+    const matchedMateri = params.materiList.find(
+      (m) =>
+        (m.subjectCode && ex.subjectCode === m.subjectCode) ||
+        m.subject.trim().toLowerCase() === ex.subject.trim().toLowerCase()
+    );
+    await adminUpdateExam(ex, {
+      sessionId,
+      sessionName: cleanSessionName,
+      sessionDate: params.date,
+      startTime: params.startTime,
+      endTime: params.endTime,
+      room: roomSummary,
+      gradeLevel: params.gradeLevel,
+      maxViolations: params.maxViolations,
+      showScoreToStudent: params.showScoreToStudent,
+      ...(matchedMateri ? { durationMinutes: matchedMateri.durationMinutes } : {}),
+    });
+    updatedExams++;
+  }
+
+  // 2. Create newly selected materi exams not yet present in this session
+  const existingKeys = new Set(
+    params.existingLinkedExams.flatMap((ex) => [
+      ex.subject.trim().toLowerCase(),
+      ...(ex.subjectCode ? [ex.subjectCode.trim().toLowerCase()] : []),
+    ])
+  );
+
+  for (const m of params.materiList) {
+    const subjLow = m.subject.trim().toLowerCase();
+    const codeLow = m.subjectCode?.trim().toLowerCase();
+    if (existingKeys.has(subjLow) || (codeLow && existingKeys.has(codeLow))) {
+      continue;
+    }
+    const labelSuffix = (m.shortName || m.subject).trim();
+    const title = cleanExamName
+      ? `${cleanExamName} - ${labelSuffix}`.slice(0, 120)
+      : `Ujian ${labelSuffix}`.slice(0, 120);
+
+    await adminCreateExam({
+      title,
+      subject: m.subject,
+      subjectCode: m.subjectCode,
+      gradeLevel: params.gradeLevel,
+      sessionId,
+      sessionName: cleanSessionName,
+      sessionDate: params.date,
+      startTime: params.startTime,
+      endTime: params.endTime,
+      room: roomSummary,
+      durationMinutes: m.durationMinutes,
+      maxViolations: params.maxViolations,
+      showScoreToStudent: params.showScoreToStudent,
+    });
+    createdExams++;
+  }
+
+  // 3. Assign rooms & sync student lookup codes
+  const roomRes = await adminAssignRoomsToStudents({
+    assignments: params.studentAssignments,
+    regenerateCodes: params.regenerateCodes,
+  });
+
+  return {
+    sessionId,
+    createdExams,
+    updatedExams,
+    updatedStudents: roomRes.updatedStudents,
+    updatedCodes: roomRes.updatedCodes,
+  };
 }
 
 function buildOptionalExamFields(input: {
@@ -1786,7 +2095,7 @@ function buildOptionalExamFields(input: {
   if (input.sessionDate?.trim()) out.sessionDate = input.sessionDate.trim().slice(0, 20);
   if (input.startTime?.trim()) out.startTime = input.startTime.trim().slice(0, 10);
   if (input.endTime?.trim()) out.endTime = input.endTime.trim().slice(0, 10);
-  if (input.room?.trim()) out.room = input.room.trim().slice(0, 60);
+  if (input.room?.trim()) out.room = input.room.trim().slice(0, 120);
   return out;
 }
 
